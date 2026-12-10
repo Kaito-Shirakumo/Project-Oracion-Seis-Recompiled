@@ -1,0 +1,9 @@
+Mods do Pokémon ORAS (LayeredFS)
+
+Coloque cada mod numa pasta aqui dentro, com a pasta romfs do mod dentro dela:
+    mods/Nome do mod/romfs/a/0/...
+(também valem os formatos mods/Nome/<id do título>/romfs e mods/Nome/luma/titles/<id>/romfs)
+
+Depois ligue ou desligue cada mod em MODS, no menu do jogo, e reinicie.
+Os arquivos do mod substituem os do jogo com o mesmo caminho; nada na ROM é alterado.
+Mods que mudam o código (exefs/code.bin, .ips) ainda não são aceitos.

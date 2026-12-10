@@ -1,0 +1,40 @@
+# Game data and anything generated from it: never commit
+*.3ds
+*.cci
+*.cia
+*.cxi
+*.app
+save/
+saves/
+romfs/
+exefs/
+in/
+out/
+outmod/
+jogos/
+jogo.txt
+
+# Downloaded toolchain (Python, llvm-mingw, SDL2, controller database)
+ferramentas/
+
+# Personal files (your own images, texture packs, screenshots)
+fundos/
+icones/
+texturas/
+capturas/
+cartuchos/
+
+# Settings and logs
+lancador.ini
+lancador.log
+opcoes.txt
+controles.txt
+jogo.log
+*.log
+
+# Builds
+Project Oracion Seis Recompiled.exe
+*.o
+__pycache__/
+test/build/
+dist/
