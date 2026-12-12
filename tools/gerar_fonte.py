@@ -17,17 +17,20 @@ from fontTools.ttLib import TTFont  # noqa: E402
 TEM = TTFont(TTF).getBestCmap()
 CHARS = [chr(c) for c in range(32, 127)] + [chr(c) for c in range(0xA1, 0x100) if c != 0xAD] + list('–—…→•')
 KANA = [chr(c) for c in range(0x3041, 0x3097)] + [chr(c) for c in range(0x30A1, 0x30FF)] + list('、。「」・ー！？（）：～')
-TEXTOS = ['runtime/input.c', 'runtime/pica_vk.c', 'runtime/display_sdl.c', 'runtime/captura.c']
+TEXTOS = ['runtime/input.c', 'runtime/oras_rules.h', 'runtime/pica_vk.c', 'runtime/display_sdl.c', 'runtime/captura.c']
 JA = sorted({c for t in TEXTOS for c in open(os.path.join(RAIZ, t), encoding='utf-8').read() if ord(c) > 127 and ord(c) not in TEM})
 CHARS += [c for c in KANA + JA if c not in CHARS]
 
 f = ImageFont.truetype(TTF, 20)
 fj = ImageFont.truetype(CJK, 19, index=0)          # (índice 0 da coleção: JP)
+# The default CJK collection also contains Hangul. Separate regional builds
+# can use a Korean font supplied as the third path.
+fk = ImageFont.truetype(sys.argv[3], 19) if len(sys.argv) > 3 else fj
 asc, desc = f.getmetrics()
 base = (ALTURA - (asc + desc)) // 2 + asc     # linha de base dentro da célula
 glifos = []
 for ch in CHARS:
-    fo = f if ord(ch) in TEM else fj
+    fo = f if ord(ch) in TEM else fk if 0xAC00 <= ord(ch) <= 0xD7A3 else fj
     w = max(1, int(round(fo.getlength(ch))))
     im = Image.new('L', (w, ALTURA), 0)
     ImageDraw.Draw(im).text((0, base), ch, font=fo, fill=255, anchor='ls')

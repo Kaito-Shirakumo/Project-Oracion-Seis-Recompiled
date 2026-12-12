@@ -583,7 +583,7 @@ static int dsp(Ctx *c, uint32_t *cmd) {
  *   - save existente: antes do jogo abrir, o byte é trocado e o CRC refeito (uma cópia do save original fica
  *     em savedata/main.antes_do_idioma, só na primeira troca);
  *   - sem save: o idioma do console (cfg) passa a ser o escolhido, o que o põe no topo da lista do jogo com o
- *     cursor nele, e input.c confirma sozinho (A, A) enquanto a DllLangSelect estiver carregada. */
+ *     cursor nele. O jogador confirma a escolha em DllLangSelect. */
 static const struct { const char *k; int cfg, save; } g_idiomas[] = {
     { "ja", 0, 1 }, { "en", 1, 2 }, { "fr", 2, 3 }, { "de", 3, 5 }, { "it", 4, 4 }, { "es", 5, 7 }, { "ko", 7, 8 } };
 static int idioma_idx(void) {
@@ -592,7 +592,6 @@ static int idioma_idx(void) {
     return -1;
 }
 int idioma_jogo_cfg(void) { int i = idioma_idx(); return i < 0 ? 1 : g_idiomas[i].cfg; }
-int idioma_jogo_auto(void) { return idioma_idx() >= 0 && !getenv("SEM_IDIOMA_AUTO"); }
 static uint16_t crc16_ccitt(const uint8_t *p, uint32_t n) {
     uint16_t c = 0xFFFF;
     while (n--) { c ^= (uint16_t)(*p++ << 8); for (int k = 0; k < 8; k++) c = (c & 0x8000) ? (uint16_t)((c << 1) ^ 0x1021) : (uint16_t)(c << 1); }
@@ -652,40 +651,6 @@ void save_reparar(void) {
         else if (o) fclose(o);
     }
     free(d);
-}
-/* Nuzlocke: tira da equipe do save no disco os Pokémon com estes EC (bloco 18, 0x14200: 6 x 0x104 + contagem) */
-int nuzlocke_save_remover(const uint32_t *ecs, int n) {
-    char p[512]; snprintf(p, sizeof p, "%s/savedata/main", save_root());
-    FILE *f = fopen(p, "rb"); if (!f) return 0;
-    enum { SZ = 0x65600, TAB = 0x65414, PT = 0x14200 };
-    uint8_t *d = malloc(SZ); size_t got = d ? fread(d, 1, SZ, f) : 0; fclose(f);
-    if (got != SZ || memcmp(d + 0x65410, "FEEB", 4)) { free(d); return 0; }
-    uint32_t cnt = d[PT + 0x618]; if (cnt > 6)   /* a contagem é um byte */ { free(d); return 0; }
-    uint8_t novo[6][0x104]; int nm = 0, tirados = 0;
-    for (uint32_t k = 0; k < cnt; k++) {
-        uint32_t ec; memcpy(&ec, d + PT + k * 0x104, 4); int sai = 0;
-        for (int i = 0; i < n; i++) if (ecs[i] == ec) sai = 1;
-        if (sai) tirados++; else memcpy(novo[nm++], d + PT + k * 0x104, 0x104);
-    }
-    if (!tirados || nm == 0) { free(d); return 0; }
-    for (int k = nm; k < 6; k++) {                    /* vaga vazia: zeros cifrados com EC 0 */
-        memset(novo[k], 0, 0x104); uint32_t seed = 0;
-        for (int i = 8; i < 0xE8; i += 2) { seed = seed * 0x41C64E6Du + 0x6073u; novo[k][i] = (uint8_t)(seed >> 16); novo[k][i + 1] = (uint8_t)(seed >> 24); }
-        seed = 0;
-        for (int i = 0xE8; i < 0x104; i += 2) { seed = seed * 0x41C64E6Du + 0x6073u; novo[k][i] = (uint8_t)(seed >> 16); novo[k][i + 1] = (uint8_t)(seed >> 24); }
-    }
-    memcpy(d + PT, novo, sizeof novo); d[PT + 0x618] = (uint8_t)nm;
-    uint32_t off = 0;                                  /* refaz o CRC do bloco que contém a equipe */
-    for (int k = 0; k < 64; k++) {
-        uint32_t len; memcpy(&len, d + TAB + k * 8, 4); if (!len) break;
-        if (off <= PT && PT < off + len) { uint16_t c = crc16_ccitt(d + off, len); memcpy(d + TAB + k * 8 + 6, &c, 2); break; }
-        off += (len + 0x1FF) & ~0x1FFu;
-    }
-    char tmp[540]; snprintf(tmp, sizeof tmp, "%s.novo", p);
-    f = fopen(tmp, "wb");
-    if (f && fwrite(d, 1, SZ, f) == SZ && fclose(f) == 0) { remove(p); rename(tmp, p); fprintf(stderr, "[nuzlocke] %d tirado(s) da equipe do save\n", tirados); }
-    else if (f) fclose(f);
-    free(d); return tirados;
 }
 void idioma_jogo_aplicar(void) {
     int i = idioma_idx(); if (i < 0) return;

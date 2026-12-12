@@ -34,6 +34,9 @@ class Insn:
 # Ganchos ligados por opções do menu, achados pela assinatura (as primeiras instruções), não pelo endereço: assim
 # valem para o X e para o Y. Cada um testa uma variável do runtime (rt.h) e, ligado, muda o comportamento.
 HOOKS = [
+    # RomFS message decoder: source, unit count, row and destination StrBuf.
+    ((0xE92D41F0, 0xE3A0C000, 0xE59D4018, 0xE1D4E0DC, 0xE35E0000, 0x0A000002, 0xE594E004, 0xE1CEC0B0),
+     '  if (oras_message(c)) return;'),
     # Poké Radar: carga da bateria (ldrh r0,[r0,#10]; bic r0,r0,#0xC000; bx lr) -> sempre 50 (cheia)
     ((0xE1D000BA, 0xE3C00903, 0xE12FFF1E),
      '  if (__builtin_expect(g_opt_radar, 0)) { c->r[0] = 50u; return; }   /* opção: Poké Radar sempre carregado */'),
@@ -46,8 +49,43 @@ HOOKS = [
     ((0xE92D4FF0, 0xE24DD04C, 0xE1A07001, 0xE1A06002, 0xE1A0B000, 0xE3A00000, 0xE1A04000, 0xE1A0A000,
       0xE58D0038, 0xE58D0034, 0xE28B0B03, 0xE2800F73),
      '  if (__builtin_expect(g_opt_xp > 1, 0)) for (uint32_t k_ = 0; k_ < 6; k_++) {   /* opção: XP ganho em batalha */\n'
-     '      uint64_t x_ = (uint64_t)MEM32(c->r[2] + k_ * 20u) * (uint32_t)g_opt_xp; MEM32(c->r[2] + k_ * 20u) = x_ > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)x_; }'),
+     '      uint64_t x_ = (uint64_t)MEM32(c->r[2] + k_ * 20u) * (uint32_t)g_opt_xp; MEM32(c->r[2] + k_ * 20u) = x_ > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)x_; }\n'
+     '  if (__builtin_expect(g_opt_level_cap, 0)) oras_cap_xp(c);'),
 ]
+
+
+# Verified instruction sites in the two ORAS retail images. Check the original
+# instruction as well as its address before emitting the hook.
+ORAS_SITES = {
+    # Field gift constructor, before it reads the selected gift record.
+    0x403BF6F4: (0xE92D4FF0, 'oras_roll_gift(c->r[0]);'),
+    # Final defeat result, before the battle engine copies HP back to the field.
+    0x4004A19C: (0xE1A00004, 'if (g_opt_nuzlocke && c->r[6] == 0) oras_defeat(c->r[4]);'),
+    # Wild party and heap just before the battle engine takes its first copy.
+    0x4006405C: (0xEBFF9888, 'oras_wild_party(c);'),
+    0x40063D54: (0xE92D4070, 'if (g_opt_nuzlocke) oras_battle_tick(c->r[0]);'),
+    # Phase one has completed and the guest is transitioning to battle teardown.
+    0x40063DC8: (0xE3A00002, 'oras_battle_complete();'),
+    # Returning from the bag with a selected item. Follow its cancel path before
+    # recording the command, spending a turn, or removing anything from the bag.
+    0x40034DC4: (0xE3540000, 'if (oras_bag_locked(c)) goto L_40034f0c;'),
+    # Wild capture validation has selected its live target in r5. Use the
+    # guest rejection epilogue with its "item used" output still clear.
+    0x400623D8: (0xE358000A, 'if (c->r[8] != 10 && oras_ball_locked(c->r[5])) goto L_400623b8;'),
+}
+# Native bag insertion used by both scripted and direct gifts.
+for address in (0x463554, 0x46354C):
+    ORAS_SITES[address] = (0xE92D4038, 'if (oras_starter_gift(c)) { c->r[0] = 1; return; }')
+# Successful native insertion, with r0 still pointing at the updated stack.
+for address in (0x4635BC, 0x4635B4):
+    ORAS_SITES[address] = (0xE3A00001, 'oras_finish_ball_gift(c->r[0]);')
+# Bag removal entry differs by eight bytes between editions.
+for address in (0x4635D0, 0x4635C8):
+    ORAS_SITES[address] = (0xE92D40F8, 'if (c->r[1] == 50 && oras_keep_candy(c->r[0], 50)) { c->r[0] = 1; return; }')
+# Rare Candy eligibility and application both compare the level against 100.
+for address, reg, word in ((0x46DCDC, 0, 0xE3500064), (0x46CF00, 9, 0xE3590064),
+                           (0x46DCD4, 0, 0xE3500064), (0x46CEF8, 9, 0xE3590064)):
+    ORAS_SITES[address] = (word, f'if (g_opt_level_cap && g_story_cap > 0 && c->r[{reg}] >= (unsigned)g_story_cap) c->r[{reg}] = 100;')
 
 
 class Recompiler:
@@ -780,6 +818,10 @@ class Recompiler:
                 lines.append(f'  goto L_{pend:08x};')
             if a in labels or prev is None or a != pend:
                 lines.append(f'L_{a:08x}: (void)0;')
+            if not thumb and a in ORAS_SITES:
+                expected, hook = ORAS_SITES[a]
+                if ins.w == expected:
+                    lines.append('  ' + hook)
             if a in self.probes:
                 lines.append(f'  probe(c, 0x{a:08x}u);')
             for l in ins.code:

@@ -10,6 +10,7 @@
 #include "plat.h"
 #include "idioma_ui.h"
 #include <stdio.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -74,288 +75,198 @@ static void live_input(void) {
     fprintf(stderr, "[input] ao vivo, quadro %ld: %s\n", g_gsp_frames, line);
 }
 
-/* tela de idioma do jogo (só sem save): confirma sozinha o idioma escolhido no menu (services.c) */
-int ldr_loaded(const char *name); int idioma_jogo_auto(void);
-int g_lang_select;                                   /* 1 enquanto a tela de idioma está aberta (o menu a esconde) */
-static uint32_t lang_auto(void) {
-    static long t0 = -1; static int on = -1;
-    if (on < 0) on = idioma_jogo_auto();
-    g_lang_select = ldr_loaded("DllLangSelect");
-    if (!on || !g_lang_select) { t0 = -1; return 0; }
-    if (t0 < 0) { t0 = g_gsp_frames; fprintf(stderr, "[idioma] tela de idioma do jogo: confirmando sozinho\n"); }
-    long d = g_gsp_frames - t0;
-    return d >= 90 && (d - 90) % 40 < 6 ? 1u << 0 : 0;      /* A por 6 quadros a cada 40 */
-}
+int ldr_loaded(const char *name);
+int g_lang_select;
 
 void shared_time_update(void);
 
-/* ---- Nuzlocke Mode (opção do menu; NUZLOCKE=1): Pokémon que desmaia em batalha é apagado.
- * No fim de cada batalha (ldr.c avisa quando o módulo DllBattle sai da memória), a equipe é procurada na memória
- * do jogo (a equipe viva, com 6 ponteiros para os Pokémon e a contagem, e a cópia que vai para o save, com 6 vagas
- * de 0x104 bytes no formato PK6; tudo cifrado e conferido pela soma de verificação) e quem está com 0 de HP sai da equipe (as outras sobem). O mesmo Pokémon também sai da equipe do
- * save no disco (services.c), para que reiniciar não o traga de volta. Se todos desmaiaram, o primeiro fica
- * (a equipe não pode ficar vazia) e o jogo segue para o Centro Pokémon, como sempre. Ovos não contam. */
 volatile int g_opt_nuzlocke;
 int g_ui_lang = -1;                                 /* idioma do programa (idioma_ui.h) */
 void (*g_ui_aviso)(const char *msg);                 /* display_sdl.c: aviso na tela */
-static long g_nz_fim = -1;
-static const char *const k_ordem[24] = { "ABCD","ABDC","ACBD","ACDB","ADBC","ADCB","BACD","BADC","BCAD","BCDA","BDAC","BDCA",
-                                         "CABD","CADB","CBAD","CBDA","CDAB","CDBA","DABC","DACB","DBAC","DBCA","DCAB","DCBA" };
-static void pk6_cripto(uint8_t *d, const uint8_t *s, uint32_t ec) {   /* (cifrar = decifrar: xor com o mesmo fluxo) */
-    int ini[2] = { 8, 0xE8 }, fim[2] = { 0xE8, 0x104 };
-    memcpy(d, s, 8);
-    for (int r = 0; r < 2; r++) {
-        uint32_t seed = ec;
-        for (int i = ini[r]; i < fim[r]; i += 2) {
-            seed = seed * 0x41C64E6Du + 0x6073u;
-            uint16_t v = (uint16_t)(s[i] | s[i + 1] << 8) ^ (uint16_t)(seed >> 16);
-            d[i] = (uint8_t)v; d[i + 1] = (uint8_t)(v >> 8);
-        }
-    }
-}
-static int pk6_valido(const uint8_t *dec) {
-    uint16_t ck = 0; for (int i = 8; i < 0xE8; i += 2) ck += (uint16_t)(dec[i] | dec[i + 1] << 8);
-    return ck == (uint16_t)(dec[6] | dec[7] << 8) && ck != 0;
-}
-static const uint8_t *pk6_bloco(const uint8_t *dec, char b) {   /* bloco A..D já decifrado */
-    uint32_t ec = (uint32_t)dec[0] | dec[1] << 8 | dec[2] << 16 | (uint32_t)dec[3] << 24;
-    const char *o = k_ordem[((ec >> 13) & 31) % 24];
-    return dec + 8 + (strchr(o, b) - o) * 0x38;
-}
-int nuzlocke_save_remover(const uint32_t *ecs, int n);   /* services.c */
-/* uma equipe na memória: 6 vagas, cada uma com a parte principal (0xE8 bytes) e a de batalha (0x1C) cifradas */
-typedef struct { uint32_t core[6], calc[6], cont; } NzEquipe;
-static uint32_t g_nz_mortos[32]; static int g_nz_nm;  /* chaves (EC) de quem desmaiou nesta batalha */
-static int nz_ler(const NzEquipe *e, int k, uint8_t *raw, uint8_t *dec) {
-    memcpy(raw, g_mem + e->core[k], 0xE8); memcpy(raw + 0xE8, g_mem + e->calc[k], 0x1C);
-    pk6_cripto(dec, raw, (uint32_t)raw[0] | raw[1] << 8 | raw[2] << 16 | (uint32_t)raw[3] << 24);
-    return pk6_valido(dec);
-}
-static int nz_valida(uint32_t a) { return a >= 0x08000000u && a + 0x200 < 0x0C000000u; }
-static int nz_morto(uint32_t ec) { for (int i = 0; i < g_nz_nm; i++) if (g_nz_mortos[i] == ec) return 1; return 0; }
-/* a equipe viva: 6 ponteiros para os Pokémon (cada um aponta para a sua parte principal em +0x40 e a de batalha em
- * +0x198) e a contagem (um byte) em +0x18 */
-static int nz_viva(uint32_t a, NzEquipe *e) {
-    if (a < 0x08000000u || a + 0x20 >= 0x0C000000u || (a & 3)) return 0;
-    uint32_t c = MEM8(a + 0x18); if (c < 1 || c > 6) return 0;
-    for (int k = 0; k < 6; k++) {
-        uint32_t p = MEM32(a + 4 * k);
-        if (!nz_valida(p) || MEM32(p + 4) != p + 0x40 || MEM32(p + 8) != p + 0x198) return 0;
-        e->core[k] = p + 0x40; e->calc[k] = p + 0x198;
-    }
-    e->cont = a + 0x18; return 1;
-}
-/* A memória tem várias cópias da equipe (as da batalha, restos de telas como a do PC, a que vai para o save) e
- * algumas ficam velhas: um Pokémon curado no Centro pode continuar com 0 de HP numa cópia esquecida. A verdadeira é
- * a que o jogo aponta de um lugar fixo; esse lugar é aprendido no mapa, onde só a verdadeira é apontada. */
-static uint32_t g_nz_dono[8]; static int g_nz_ndono;
-static int nz_real(NzEquipe *e);
-static void nz_aprender(void) {
-    uint32_t cand[32]; int nc = 0; NzEquipe e;
-    if (nz_real(&e)) return;                            /* o lugar já aprendido continua valendo */
-    for (uint32_t a = 0x08000000u; a + 0x20 < 0x0C000000u && nc < 32; a += 4) if (nz_viva(a, &e)) cand[nc++] = a;
-    if (!nc) return;
-    uint32_t lo = cand[0], hi = cand[nc - 1], refs[32][8]; int nr[32] = {0};
-    for (uint32_t a = 0x08000000u; a < 0x0C000000u; a += 4) {
-        uint32_t v = MEM32(a); if (v < lo || v > hi) continue;
-        for (int i = 0; i < nc; i++) if (cand[i] == v && nr[i] < 8) refs[i][nr[i]++] = a;
-    }
-    int m = -1; for (int i = 0; i < nc; i++) if (nr[i] && (m < 0 || nr[i] > nr[m])) m = i;
-    if (m < 0) return;
-    g_nz_ndono = nr[m]; memcpy(g_nz_dono, refs[m], sizeof(uint32_t) * (size_t)nr[m]);
-    fprintf(stderr, "[nuzlocke] equipe verdadeira em %08x (apontada de %d lugar(es), %d cópia(s) na memória)\n", cand[m], nr[m], nc);
-}
-static int nz_real(NzEquipe *e) {                       /* a equipe que os "donos" aprendidos apontam */
-    uint32_t alvo = 0; int votos = 0;
-    for (int i = 0; i < g_nz_ndono; i++) {
-        uint32_t t = MEM32(g_nz_dono[i]); NzEquipe x; if (!nz_viva(t, &x)) continue;
-        int v = 0; for (int j = 0; j < g_nz_ndono; j++) if (MEM32(g_nz_dono[j]) == t) v++;
-        if (v > votos) { votos = v; alvo = t; }
-    }
-    return alvo && nz_viva(alvo, e);
-}
-/* passa por todas as equipes na memória: a viva (6 ponteiros para Pokémon + contagem) e a cópia que vai para o save
- * (6 vagas de 0x104 bytes seguidas + contagem) */
-static int nz_achar(int (*fn)(const NzEquipe *, void *), void *ctx) {
-    int achou = 0;
-    for (uint32_t a = 0x08000000u; a + 0x61C < 0x0C000000u; a += 4) {
-        NzEquipe e;
-        uint32_t c1 = MEM8(a + 0x18);          /* a contagem é um byte (os outros 3 podem ter outras coisas) */
-        if (c1 >= 1 && c1 <= 6) {
-            int ok = 1;
-            for (int k = 0; k < 6 && ok; k++) {
-                uint32_t p = MEM32(a + 4 * k);
-                if (!nz_valida(p) || MEM32(p + 4) != p + 0x40 || MEM32(p + 8) != p + 0x198) ok = 0;
-                else { e.core[k] = p + 0x40; e.calc[k] = p + 0x198; }
-            }
-            if (ok) { e.cont = a + 0x18; if (fn(&e, ctx) >= 0) achou++; continue; }
-        }
-        uint32_t c2 = MEM8(a + 0x618);
-        if (c2 < 1 || c2 > 6 || MEM16(a + 4) != 0) continue;
-        for (int k = 0; k < 6; k++) { e.core[k] = a + k * 0x104; e.calc[k] = e.core[k] + 0xE8; }
-        e.cont = a + 0x618;
-        if (fn(&e, ctx) >= 0) achou++;
-    }
-    return achou;
-}
-/* anota quem está com 0 de HP (ovos não contam) */
-static int nz_anotar(const NzEquipe *e, void *ctx) {
-    (void)ctx; uint32_t cnt = MEM8(e->cont); if (cnt < 1 || cnt > 6) return -1;
+
+#include "nuzlocke.h"
+#include "oras_rules.h"
+/* Encrypted UTF-16 row fingerprints from the eight retail language banks
+ * (Japanese has two scripts). Row numbers alone recur across archives. */
+static const uint32_t message_rows[][6] = {
+    {0x22009415u, 0x83760c0cu, 0x36494c01u, 0x994b73b2u, 0x6d6a18ccu, 0x1a8f69c9u},
+    {0x22009415u, 0x83760c0cu, 0x4e4cc329u, 0x571e99a9u, 0x28ded524u, 0xc492bc95u},
+    {0x4819cf16u, 0x05697880u, 0x9f595973u, 0xa584fb00u, 0xc54d3acdu, 0xb3ceacceu},
+    {0x175ebc56u, 0x460bb01bu, 0x79924b59u, 0x9791770au, 0x3bed2388u, 0x3014a7e7u},
+    {0x191fd76eu, 0x74c37b85u, 0xd5a502afu, 0xfa00b592u, 0x7fc34d82u, 0xd08f72d1u},
+    {0xd6695f07u, 0x6473abdfu, 0x0d29720du, 0xd580c697u, 0xd98ad26au, 0xe2172762u},
+    {0xf9734e4bu, 0xda3c9c97u, 0x32b19968u, 0x8bd1cb24u, 0x4926800cu, 0xbe9b6813u},
+    {0xa71da0c1u, 0x58a20231u, 0x795032bcu, 0xa1fc3c1au, 0x585c2be6u, 0xbba311cau},
+};
+
+static void nz_game_over(void);
+
+static int birch_dialog(Ctx *c, const NzEquipe *party) {
     uint8_t raw[0x104], dec[0x104];
-    for (uint32_t k = 0; k < cnt; k++) if (!nz_ler(e, (int)k, raw, dec)) return -1;
-    for (uint32_t k = 0; k < cnt; k++) {
-        nz_ler(e, (int)k, raw, dec);
-        int ovo = (pk6_bloco(dec, 'B')[0x34 + 3] >> 6) & 1;
-        uint16_t hp = (uint16_t)(dec[0xF0] | dec[0xF1] << 8);
-        uint32_t ec = MEM32(e->core[k]);
-        if (!hp && !ovo && !nz_morto(ec) && g_nz_nm < 32) g_nz_mortos[g_nz_nm++] = ec;
+    if (!nz_ler(party, 0, raw, dec) || !oras_species(dec)) return 0;
+    /* Before nickname selection, the PK6 nickname field holds the game's
+     * localized default species name, including gender signs and accents. */
+    const uint8_t *name = pk6_bloco(dec, 'B');
+    unsigned len = 0;
+    while (len < 12 && (name[2*len] || name[2*len+1])) ++len;
+    if (!len) return 0;
+    unsigned units = c->r[2];
+    uint16_t decoded[160], key = (c->r[3]+3)*0x2983u;
+    for (unsigned j = 0; j < units; ++j) {
+        decoded[j] = MEM16(c->r[1]+2*j) ^ key;
+        key = (uint16_t)((key << 3) | (key >> 13));
+    }
+    while (units && !decoded[units-1]) --units;
+    static const uint16_t species_var[] = {16, 2, 0x101, 1};
+    uint32_t buf = MEM32(c->r[13]);
+    if (!MEM8(buf+12) || units+len-4 >= MEM16(buf+8)) return 0;
+    for (unsigned j = 0; j+4 <= units; ++j) {
+        if (memcmp(decoded+j, species_var, sizeof species_var)) continue;
+        uint32_t dest = MEM32(buf+4);
+        memcpy(g_mem+dest, decoded, j*2);
+        memcpy(g_mem+dest+j*2, name, len*2);
+        memcpy(g_mem+dest+(j+len)*2, decoded+j+4, (units-j-4)*2);
+        MEM16(buf+10) = units+len-4;
+        MEM16(dest+2*(units+len-4)) = 0;
+        return 1;
     }
     return 0;
-}
-typedef struct { uint32_t ecs[6]; int nec; char nomes[200]; int removidos; uint32_t meus[36]; int nmeus; } NzRes;
-/* os Pokémon do jogador: os da cópia da equipe que vai para o save (as equipes dos adversários não usam esse formato) */
-static int nz_meus(const NzEquipe *e, void *ctx) {
-    NzRes *r = ctx; uint32_t cnt = MEM8(e->cont);
-    if (e->cont != e->core[0] + 0x618 || cnt < 1 || cnt > 6) return -1;
-    uint8_t raw[0x104], dec[0x104];
-    for (uint32_t k = 0; k < cnt; k++) if (!nz_ler(e, (int)k, raw, dec)) return -1;
-    for (uint32_t k = 0; k < cnt && r->nmeus < 36; k++) r->meus[r->nmeus++] = MEM32(e->core[k]);
-    return 0;
-}
-/* tira da equipe quem foi anotado (mesmo que o jogo já tenha curado, como depois de perder a batalha) */
-static int nz_remover(const NzEquipe *e, void *ctx) {
-    NzRes *r = ctx;
-    uint32_t cnt = MEM8(e->cont); if (cnt < 1 || cnt > 6) return -1;
-    uint8_t raw[6][0x104], dec[0x104];
-    for (uint32_t k = 0; k < cnt; k++) if (!nz_ler(e, (int)k, raw[k], dec)) return -1;
-    int minha = 0;                                          /* só mexe em equipe que tem Pokémon do jogador */
-    for (uint32_t k = 0; k < cnt; k++) for (int i = 0; i < r->nmeus; i++) if (r->meus[i] == MEM32(e->core[k])) minha = 1;
-    if (!minha) return -1;
-    int manter[6], nm = 0;
-    for (uint32_t k = 0; k < cnt; k++) if (!nz_morto(MEM32(e->core[k]))) manter[nm++] = (int)k;
-    if (nm == (int)cnt) return 0;
-    if (nm == 0) manter[nm++] = 0;                          /* a equipe não pode ficar vazia: o primeiro fica */
-    for (uint32_t k = 0; k < cnt; k++) {                    /* nomes e chaves de quem sai */
-        int fica = 0; for (int i = 0; i < nm; i++) if (manter[i] == (int)k) fica = 1;
-        uint32_t ec = MEM32(e->core[k]); if (fica) continue;
-        int novo = 1; for (int i = 0; i < r->nec; i++) if (r->ecs[i] == ec) novo = 0;
-        if (!novo || r->nec >= 6) continue;
-        r->ecs[r->nec++] = ec;
-        nz_ler(e, (int)k, raw[k], dec);
-        const uint8_t *b = pk6_bloco(dec, 'B'); char nm8[40] = ""; int j = 0;      /* apelido (UTF-16 -> UTF-8) */
-        for (int c = 0; c < 12; c++) {
-            uint16_t ch = (uint16_t)(b[2 * c] | b[2 * c + 1] << 8); if (!ch) break;
-            if (ch < 0x80) nm8[j++] = (char)ch;
-            else if (ch < 0x800) { nm8[j++] = (char)(0xC0 | ch >> 6); nm8[j++] = (char)(0x80 | (ch & 0x3F)); }
-            else { nm8[j++] = (char)(0xE0 | ch >> 12); nm8[j++] = (char)(0x80 | (ch >> 6 & 0x3F)); nm8[j++] = (char)(0x80 | (ch & 0x3F)); }
-        }
-        nm8[j] = 0;
-        if (strlen(r->nomes) + j + 3 < sizeof r->nomes) { if (r->nomes[0]) strcat(r->nomes, "\n"); strcat(r->nomes, nm8); }
-    }
-    static const uint8_t z[0x104]; uint8_t vazia[0x104]; pk6_cripto(vazia, z, 0);   /* vaga vazia: zeros cifrados */
-    uint8_t novo[6][0x104];
-    for (int k = 0; k < 6; k++) memcpy(novo[k], k < nm ? raw[manter[k]] : vazia, 0x104);
-    for (int k = 0; k < 6; k++) { memcpy(g_mem + e->core[k], novo[k], 0xE8); memcpy(g_mem + e->calc[k], novo[k] + 0xE8, 0x1C); }
-    MEM8(e->cont) = (uint8_t)nm;
-    r->removidos += (int)cnt - nm;
-    return 0;
-}
-/* ldr.c: o módulo da batalha está saindo. Neste instante o jogo já devolveu o HP da batalha para a equipe, mas ainda
- * não curou ninguém (perder a batalha cura todo mundo logo depois), então é aqui que se anota quem desmaiou. */
-/* HP atual de um Pokémon (pela chave EC) na equipe; -1 se não está nela. *ovo = 1 se for ovo */
-static int nz_hp(const NzEquipe *e, uint32_t ec, int *ovo) {
-    uint32_t cnt = MEM8(e->cont); uint8_t raw[0x104], dec[0x104];
-    for (uint32_t k = 0; k < cnt && k < 6; k++) {
-        if (MEM32(e->core[k]) != ec || !nz_ler(e, (int)k, raw, dec)) continue;
-        if (ovo) *ovo = (pk6_bloco(dec, 'B')[0x34 + 3] >> 6) & 1;
-        return dec[0xF0] | dec[0xF1] << 8;
-    }
-    return -1;
-}
-static int g_nz_derrota;                                /* a equipe inteira desmaiou (o jogo cura todo mundo depois) */
-/* olha a equipe verdadeira: anota quem está com 0 de HP e se a equipe inteira caiu. Roda a cada quadro da batalha
- * até a checagem no mapa, porque o jogo devolve o HP da batalha para a equipe e (se você perdeu) cura todo mundo em
- * momentos que variam de um PC para outro. */
-static int nz_vigiar(void) {
-    NzEquipe e; if (!nz_real(&e)) return 0;
-    nz_anotar(&e, NULL);
-    int vivos = 0, nao_ovos = 0; uint32_t cnt = MEM8(e.cont);
-    for (uint32_t k = 0; k < cnt; k++) { int ovo = 0; int hp = nz_hp(&e, MEM32(e.core[k]), &ovo); if (!ovo) { nao_ovos++; if (hp > 0) vivos++; } }
-    if (nao_ovos && !vivos) g_nz_derrota = 1;
-    return 1;
-}
-void nuzlocke_fim_batalha(void) {
-    if (!g_opt_nuzlocke) return;
-    int n0 = g_nz_nm;
-    if (!nz_vigiar()) fprintf(stderr, "[nuzlocke] equipe verdadeira não encontrada no fim da batalha: ninguém é apagado\n");
-    fprintf(stderr, "[nuzlocke] fim de batalha: %d com 0 de HP anotado(s) até agora\n", g_nz_nm); (void)n0;
-    g_nz_fim = g_gsp_frames;
-}
-static void nuzlocke_checar(void) {
-    NzEquipe ev;
-    if (!nz_real(&ev)) { g_nz_nm = 0; g_nz_derrota = 0; fprintf(stderr, "[nuzlocke] equipe verdadeira não encontrada: ninguém é apagado\n"); return; }
-    nz_anotar(&ev, NULL);                                   /* (se o HP só voltou para a equipe depois) */
-    /* conferência final: só sai quem está na equipe com 0 de HP agora, ou quem estava com 0 no fim de uma batalha
-     * perdida (aí o jogo já curou todo mundo). Ovos nunca. */
-    int n = 0;
-    for (int i = 0; i < g_nz_nm; i++) {
-        int ovo = 0, hp = nz_hp(&ev, g_nz_mortos[i], &ovo);
-        if (hp < 0 || ovo || (hp > 0 && !g_nz_derrota)) {
-            fprintf(stderr, "[nuzlocke] %08x não sai (HP %d%s)\n", g_nz_mortos[i], hp, ovo ? ", ovo" : "");
-            continue;
-        }
-        g_nz_mortos[n++] = g_nz_mortos[i];
-    }
-    g_nz_nm = n; g_nz_derrota = 0;
-    if (!g_nz_nm) { fprintf(stderr, "[nuzlocke] ninguém desmaiou\n"); return; }
-    NzRes r; memset(&r, 0, sizeof r);
-    nz_achar(nz_meus, &r);
-    int achou = nz_achar(nz_remover, &r);
-    g_nz_nm = 0;
-    if (r.removidos && r.nec) {
-        nuzlocke_save_remover(r.ecs, r.nec);
-        char lista[220] = ""; int q = 0;                    /* "<apelido> foi embora pra sempre" (vários: "A, B e C foram...") */
-        for (char *n = r.nomes; n && *n; q++) {
-            char *f = strchr(n, '\n'); if (f) *f = 0;
-            if (q) strcat(lista, f ? TR(", ", ", ", ", ", "、") : TR(" e ", " and ", " y ", "と"));
-            strncat(lista, n, sizeof lista - strlen(lista) - 1);
-            n = f ? f + 1 : NULL;
-        }
-        char msg[260];
-        if (q > 1) snprintf(msg, sizeof msg, TR("%s foram embora pra sempre", "%s are gone forever", "%s se fueron para siempre", "%sは 永遠に 去っていった"), lista);
-        else snprintf(msg, sizeof msg, TR("%s foi embora pra sempre", "%s is gone forever", "%s se fue para siempre", "%sは 永遠に 去っていった"), lista);
-        fprintf(stderr, "[nuzlocke] %s (equipe(s) na memória: %d)\n", msg, achou);
-        if (g_ui_aviso) g_ui_aviso(msg);
-    } else fprintf(stderr, "[nuzlocke] só o primeiro desmaiou e a equipe não pode ficar vazia: ele fica\n");
-}
-/* "reiniciar jogo" do menu (RESET_DIRETO): pula a abertura e o título apertando A até a tela de continuar abrir */
-static uint32_t reset_auto(void) {
-    static int on = -1, fim; static long t0 = -1;
-    if (on < 0) on = getenv("RESET_DIRETO") != NULL;
-    if (!on || fim) return 0;
-    if (ldr_loaded("DllStartMenu") || g_gsp_frames > 6000) { fim = 1; fprintf(stderr, "[input] reinício: tela de continuar\n"); return 0; }
-    if (!ldr_loaded("DllTitle")) { t0 = -1; return 0; }
-    if (t0 < 0) t0 = g_gsp_frames;
-    long d = g_gsp_frames - t0;
-    return d >= 60 && (d - 60) % 30 < 5 ? 1u << 0 : 0;     /* A por 5 quadros a cada 30 */
 }
 
+/* BattleMain's party table, also used by the guest HP copy-back routine
+ * at 40045378. Match each living field member to its own battle record:
+ * nonparticipants and rental teams must never trigger deletion. */
+static int battle_party_lost(uint32_t battle, const NzEquipe *party) {
+    if (!nz_valida(battle)) return -1;
+    unsigned side = MEM8(battle+0x815);
+    if (side >= 4) return -1;
+    uint32_t team = battle+0x42c+side*0x1c;
+    unsigned count = MEM8(team+0x18);
+    if (!count || count > 6) return -1;
+    uint8_t raw[0x104], field[0x104], member[0x104];
+    for (unsigned i = 0; i < MEM8(party->cont); ++i) {
+        if (!nz_ler(party, i, raw, field) || !oras_species(field) || oras_species(field)>721) return 0;
+        if ((pk6_bloco(field,'B')[0x37] & 0x40) || nz_retired(field)) continue;
+        int matched = 0;
+        for (unsigned j = 0; j < count; ++j) {
+            uint32_t mon = MEM32(team+4*j);
+            if (!oras_decode_battler(mon, member) || memcmp(field, member, 4)) continue;
+            const uint8_t *a = pk6_bloco(field,'A'), *b = pk6_bloco(member,'A');
+            if (memcmp(a+4,b+4,4) || memcmp(a+16,b+16,4)) continue;
+            if (MEM16(mon+0x10)) return 0;
+            matched = 1;
+        }
+        if (!matched && (field[0xf0] || field[0xf1])) return 0;
+    }
+    return 1;
+}
+
+void oras_defeat(uint32_t battle) {
+    NzEquipe party;
+    if (!nz_player(&party)) return;
+    nz_load(MEM32(nz_save+0x129a8));
+    int lost = battle_party_lost(battle, &party);
+    if (lost < 0) lost = nz_empty_party(&party);
+    if (lost && nz_empty_boxes())
+        nz_game_over();
+}
+
+int oras_message(Ctx *c) {
+    unsigned row = c->r[3], units = c->r[2], col;
+    if (!units || units > 160) return 0;
+    if (active_seed && (row == 7 || row == 8)) col = row-7;
+    else if (g_opt_nuzlocke && (row == 56 || row == 59)) col = row == 56 ? 2 : 3;
+    else if (g_opt_nuzlocke && (row == 2 || row == 3)) col = row+2;
+    else return 0;
+    uint32_t hash = 2166136261u;
+    for (unsigned j = 0; j < units; ++j)
+        hash = (hash ^ MEM16(c->r[1]+2*j))*16777619u;
+    for (unsigned i = 0; i < sizeof message_rows / sizeof message_rows[0]; ++i) {
+        if (hash != message_rows[i][col]) continue;
+        if (col < 2) {
+            NzEquipe party;
+            return nz_player(&party) && birch_dialog(c, &party);
+        }
+        uint32_t battle = (col < 4 && nz_valida(nz_proc)) ? MEM32(nz_proc+0x3c) : 0;
+        oras_defeat(battle);
+        break;
+    }
+    return 0;
+}
+
+void (*g_ui_game_over)(const char *first, const char *last);
+
+static void remove_run_file(const char *path) {
+    if (remove(path) && errno != ENOENT) { perror(path); exit(1); }
+}
+
+static void nz_game_over(void) {
+    static const char *const lines[][2] = {
+        {NULL, NULL},
+        {"手持ちにもボックスにも戦えるポケモンがいません。", "ナズロックは終了です。セーブデータを削除します……"},
+        {"No battle-ready Pokémon remain in your party or PC boxes.", "This Nuzlocke run is over — deleting save file..."},
+        {"Aucun Pokémon en état de combattre dans votre équipe ou vos Boîtes PC.", "Ce défi Nuzlocke est terminé. Effacement de la sauvegarde…"},
+        {"Nessun Pokémon in grado di lottare in squadra o nei Box del PC.", "La sfida Nuzlocke è finita. Eliminazione del salvataggio…"},
+        {"Weder im Team noch in einer Pokémon-Box ist ein kampffähiges Pokémon übrig.", "Dieser Nuzlocke-Run ist beendet — der Spielstand wird gelöscht..."},
+        {NULL, NULL},
+        {"No quedan Pokémon capaces de combatir en tu equipo ni en las Cajas del PC.", "El reto Nuzlocke ha terminado. Borrando la partida…"},
+        {"지닌 포켓몬과 PC 박스에 싸울 수 있는 포켓몬이 없습니다.", "너즐록 도전이 끝났습니다. 저장 데이터를 삭제합니다…"}
+    };
+    unsigned lang = MEM8(nz_save+0x129d5);
+    if (lang >= sizeof lines / sizeof lines[0] || !lines[lang][0]) lang = 2;
+    if (g_ui_game_over) g_ui_game_over(lines[lang][0], lines[lang][1]);
+    const char *root = getenv("SAVE_DIR");
+    char path[640];
+    snprintf(path, sizeof path, "%s/wipe.pending", root ? root : "save");
+    FILE *marker = fopen(path, "ab");
+    if (marker) fclose(marker);
+    else perror(path);
+    nz_load_zones();
+    remove_run_file(nz_file);
+    remove_run_file(nz_zone_file);
+    oras_kit_path(path);
+    remove_run_file(path);
+    if (active_seed) {
+        snprintf(path, sizeof path, "%s/wild-%08x-%08x.dat", root ? root : "save",
+                 MEM32(nz_save+0x129a8), active_seed);
+        remove_run_file(path);
+    }
+    fprintf(stderr, "[nuzlocke] Total wipe. Cold restarting.\n");
+    exit(80);
+}
+void nuzlocke_fim_batalha(void) {
+    if (g_opt_nuzlocke) {
+        NzEquipe party;
+        if (nz_player(&party)) {
+            uint32_t trainer = MEM32(nz_save + 0x129a8);
+            nz_load(trainer);
+            if (nz_empty_team_and_boxes(&party)) nz_game_over();
+        }
+    }
+    nz_proc = 0;
+    nz_wild = 0;
+}
 void hid_update(void) {
-    { static long t_campo = -1; static int aprendido;      /* Nuzlocke: aprende onde fica a equipe ao entrar no mapa */
-      if (!ldr_loaded("DllField")) { t_campo = -1; aprendido = 0; }
-      else if (t_campo < 0) t_campo = g_gsp_frames;
-      else if (!aprendido && g_gsp_frames - t_campo > 60 && g_opt_nuzlocke && g_nz_fim < 0) { aprendido = 1; nz_aprender(); } }
-    if (g_opt_nuzlocke && (g_nz_fim >= 0 || ldr_loaded("DllBattle"))) nz_vigiar();   /* durante e logo depois da batalha */
-    if (g_nz_fim >= 0 && g_gsp_frames - g_nz_fim > 20 && ldr_loaded("DllField")) { g_nz_fim = -1; if (g_opt_nuzlocke) nuzlocke_checar(); }
+    if ((active_seed || g_opt_nuzlocke) && ldr_loaded("DllField") && !ldr_loaded("DllBattle")) {
+        oras_skip_oldale_tour();
+        oras_field_kit();
+    }
+    g_story_cap = g_opt_level_cap ? oras_progress() : 0;
+    if (g_opt_nuzlocke) {
+        int battle = ldr_loaded("DllBattle");
+        int field = ldr_loaded("DllField") && !battle && !ldr_loaded("DllBox");
+        if (battle) nz_update(0);
+        else if (field) nz_update(1);
+    }
     { static uint64_t last; uint64_t t = k_now_ns(); if (t - last > 60000000000ull) { last = t; shared_time_update(); } }   /* relógio do PC, 1x por minuto */
     scripted_input();
     live_input();
-    uint32_t auto_a = lang_auto() | reset_auto();
+    g_lang_select = ldr_loaded("DllLangSelect");
     uint32_t m = g_hid_shmem_addr;
     if (!m) return;
     uint64_t ticks = k_now_ns() / 1000 * 268111856ull / 1000000ull;
     /* ---- botões */
-    uint32_t b = g_buttons | g_host_buttons | auto_a;         /* roteiro + teclado/controle (+ tela de idioma) */
+    uint32_t b = g_buttons | g_host_buttons;         /* roteiro + teclado/controle */
     int cx = g_circle_x + g_host_circle_x, cy = g_circle_y + g_host_circle_y;
     if (cx > 156) cx = 156; if (cx < -156) cx = -156; if (cy > 156) cy = 156; if (cy < -156) cy = -156;
     int touch = g_touch_down || g_host_touch;

@@ -2,7 +2,7 @@
 
 Native Windows x64 port of Pokémon Omega Ruby and Alpha Sapphire, based on the XY Project runtime and ARM-to-C recompiler.
 
-Open **Project Oracion Seis Recompiled.exe** and select a decrypted cartridge image. Keep the image accessible while playing. The first launch extracts the executable and modules, recompiles them and links a native game executable. Subsequent launches use the local build. The launcher, compiler, Python and SDL2 are included in this folder.
+Open **Project Oracion Seis Recompiled.exe** and select a decrypted cartridge image. Keep the image accessible while playing. The first launch extracts the executable and modules, recompiles them and links a native game executable. Subsequent launches use the local build. Starting or restarting the game leaves the opening, title screen and language confirmation under player control. The launcher, compiler, Python and SDL2 are included in this folder.
 
 | Edition | Accepted program IDs | Theme |
 | --- | --- | --- |
@@ -20,6 +20,48 @@ For a ten-second boot check, run this from PowerShell in this folder and inspect
 ```
 
 The launcher uses the template's 30 FPS configuration. The original XY manual describes upstream features, including optional game-specific modifications that have not been verified for ORAS.
+
+## Optional ORAS gameplay modes
+
+Open **Gameplay settings** in the launcher or **Settings** in the in-game menu. Randomizer, Nuzlocke Mode and Level Cap each have an independent On/Off setting. The following features target Omega Ruby `000400000011C400` and Alpha Sapphire `000400000011C500`.
+
+### Randomizer with persistent seed generator
+
+Switch **Randomizer** on to generate the first numeric Seed ID. **Generate New Seed** shows the stored ID and is available while Randomizer is on. Turning the mode off and on, closing the launcher, and restarting the game all preserve `randomizer_seed` in `opcoes.txt`. The **Show FPS** setting controls the entire top-right badge, including the active seed, Nuzlocke status and level limit. Save your progress and choose **Restart Game** to use a newly generated seed.
+
+Each wild battle draws from all 721 National Pokédex species using the active seed and encounter index. An immediate repeat gets one reroll among the other 720 species. Wild opponents keep their encounter levels and shiny status. Keep the trainer- and seed-specific `wild-*.dat` with the save to resume the same sequence.
+
+Opening starter selection rolls three distinct choices from National Pokédex numbers 1–721. Professor Birch’s gift and nickname dialogs use the chosen starter’s localized species name. Field gifts roll when constructed, and static battles use the encounter draw. Each trainer battle rolls each opposing party member separately, keeping each slot’s level. Randomizer alone keeps the original party size. With Nuzlocke also on, every slot in the scaled party gets a fresh draw from all 721 species. Re-entering or resetting gives a fresh draw even with the same Seed ID. Field pickups and field TMs still use the stored seed.
+
+### Hardcore Nuzlocke
+
+A fainted party member stays retired, including after reloading or healing. On the field, the runtime moves retired members into available PC slots. A full PC or a party down to its last member leaves the retired Pokémon in the party at zero HP.
+
+**A total wipe deletes the active save.** A surviving, unretired Pokémon in any of the 31 PC boxes keeps the run alive. Eggs cannot battle. On a total wipe, a black screen shows a centered white notice in the selected game language for about 3.5 seconds. The runtime removes the run records and exits before the Pokémon Center warp. The launcher recursively deletes `save/savedata/` and removes the sibling `save/savedata.formato` before restarting. An interrupted wipe resumes on the next launch. The game cold-starts at language selection. If Randomizer is on, the new run gets a different Seed ID in `opcoes.txt`. Ordinary restarts preserve the seed. Existing backup archives remain available.
+
+**Hardcore Nuzlocke trainer team scaling.** The opening Route 103 rival keeps one Pokémon. Later rivals, Team Magma and Team Aqua grunts, admins and bosses, all eight Gym Leaders, every Elite Four member, and Champion Steven field six Pokémon. Added slots copy the trainer’s highest-level Pokémon. Regular route and field trainers double their original party size, up to six, with added slots copying members of the original lineup in order.
+
+Route tracking begins with the first Poké Ball acquisition and stays active after you spend your last ball. In each tracked wild battle, the **Dupes Clause** gives you a free reroll if every opponent belongs to an evolution line already in your party or any PC box. This includes branched evolutions and retired Pokémon. Ownership is checked before a catch. Unhatched eggs are excluded. The first eligible battle consumes the zone whether you catch, defeat or flee from the opponent. Trainer battles leave the encounter available. On a return visit, selecting a Poké Ball against an ordinary wild Pokémon shows a localized notice and cancels the selection. The Shiny Clause lets you throw a ball at a shiny target even in a used zone. When moving a save, copy both trainer-specific files, `nuzlocke-*.dat` (retirements) and `nuzlocke-*.dat.zones` (encounters). The three-healing-item limit and trainer item mirroring are still unimplemented.
+
+### Starter kit
+
+With Nuzlocke or Randomizer active, the kit unlocks when the Bag’s ordinary Poké Ball count first rises from zero. Any source or quantity can trigger it, including the Route 103 rival gift. On field load, either mode marks the Oldale Town (Rosaltstadt) Mart tour complete in the save, regardless of Bag contents. The clerk skips the walk and the ten-Potion gift. With both modes off, an unfinished tour plays normally. Picking a starter leaves the Bag alone. The kit contains **30 Poké Balls, 15 Potions and 999 Rare Candies**. The candies stay at 999 on use while either mode is active. Level Cap still controls whether a candy can raise a Pokémon’s level. Keep `starter-kit-*.dat` with the save when moving a run.
+
+### Level Cap
+
+With **Show FPS** enabled, the HUD displays the active level cap. Story progress sets the cap in normal, randomized and Nuzlocke runs. Battle XP, including multiplied XP and Exp. Share awards, stops at the current limit for each Pokémon’s growth curve. Rare Candies can raise a Pokémon to the cap. Pokémon already above the cap keep their level.
+
+| Upcoming milestone | Cap | Upcoming milestone | Cap |
+| --- | ---: | --- | ---: |
+| Route 103 rival | 5 | Norman | 30 |
+| Petalburg Woods grunt | 9 | Weather Institute / Route 119 rival | 33 |
+| Roxanne | 14 | Winona | 35 |
+| Brawly | 16 | Mt. Pyre / team hideout | 39 |
+| Oceanic Museum | 17 | Seventh Gym / Seafloor Cavern | 45 |
+| Route 110 rival | 20 | Wallace | 46 |
+| Wattson | 21 | Victory Road Wally | 48 |
+| Mt. Chimney boss | 27 | Elite Four and Steven | 59 |
+| Flannery | 28 | After Steven | Unlocked |
 
 ## Credits and sources
 

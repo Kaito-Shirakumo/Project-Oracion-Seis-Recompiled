@@ -281,6 +281,31 @@ void shared_time_update(void) {
         lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min, lt.tm_sec); }
 }
 
+uint32_t active_seed; /* Assigned once before the guest starts. */
+
+static void randomize_hidden_items(void) {
+    static const uint16_t signature[] = {161,162,163,164,165,20,1,83,74,132,9};
+    const uint32_t table = 0x5853b0u + sizeof signature;
+    if (!active_seed || memcmp(g_mem + 0x5853b0, signature, sizeof signature)) return;
+    uint16_t items[170];
+    uint32_t fields[170], rng = active_seed;
+    unsigned count = 0;
+    for (unsigned i = 0; i < 170; i++) {
+        uint32_t field = table + 14*i + 2;
+        uint16_t item = MEM16(field);
+        if (item >= 2 && item < 328) {
+            fields[count] = field;
+            items[count++] = item;
+        }
+    }
+    while (count) {
+        rng = rng * 1664525u + 1013904223u;
+        unsigned index = (rng >> 8) % count;
+        MEM16(fields[--count]) = items[index];
+        items[index] = items[count];
+    }
+}
+
 volatile int g_opt_xp = 1;                /* XP ganho em batalha x1/x2/x4/x6/x8 (XP_MULT; o menu troca na hora) */
 volatile int g_opt_radar;                  /* Poké Radar sempre carregado (RADAR_CHEIO=1; o menu troca na hora) */
 int main(int argc, char **argv) {
@@ -291,7 +316,9 @@ int main(int argc, char **argv) {
 #endif
     g_mem = plat_reserve_guest_memory();
     { extern void crash_instalar(void); crash_instalar(); }   /* relatório de erro (crash.c) */
+    active_seed = getenv("ACTIVE_SEED") ? (uint32_t)strtoul(getenv("ACTIVE_SEED"), NULL, 10) : 0;
     load_image(argc > 1 ? argv[1] : "image.pack");
+    randomize_hidden_items();
     if (getenv("KTRACE")) g_kernel_trace = 1;
 #ifndef _WIN32
     if (getenv("WATCHW")) {
@@ -309,6 +336,7 @@ int main(int argc, char **argv) {
     shared_time_update();                  /* data e hora do PC */
     { const char *e = getenv("RADAR_CHEIO"); g_opt_radar = e && *e == '1'; }
     { const char *e = getenv("XP_MULT"); int m = e ? atoi(e) : 1; g_opt_xp = (m == 2 || m == 4 || m == 6 || m == 8) ? m : 1; }
+    { const char *e = getenv("LEVEL_CAP"); g_opt_level_cap = e && *e == '1'; }
     { extern volatile int g_opt_nuzlocke; const char *e = getenv("NUZLOCKE"); g_opt_nuzlocke = e && *e == '1'; }
     fprintf(stderr, "[runtime] %d funções recompiladas; iniciando em 0x00100000\n", g_functable_len);
     { extern void save_reparar(void); save_reparar(); }                 /* save trazido de fora: formato e verificações */

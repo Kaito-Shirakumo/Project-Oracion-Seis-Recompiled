@@ -13,7 +13,7 @@
 #include "menu_ui.h"
 
 enum { MS_JOGAR, MS_OPCOES, MS_ROM, MS_SAIR, MS_MODS, MS_RESET, MS_CONTROLES };
-enum { OP_VOLUME, OP_RENDER, OP_RES, OP_MODO, OP_FILTRO, OP_TEXTURAS, OP_TELAS, OP_FPS, OP_BOTOES, OP_IDIOMA_UI, OP_IDIOMA, OP_RADAR, OP_XP, OP_NUZLOCKE, OP_REINICIAR, OP_VOLTAR, OP_N };
+enum { OP_VOLUME, OP_RENDER, OP_RES, OP_MODO, OP_FILTRO, OP_TEXTURAS, OP_TELAS, OP_FPS, OP_BOTOES, OP_IDIOMA_UI, OP_IDIOMA, OP_RADAR, OP_XP, OP_RANDOMIZER, OP_SEED, OP_NUZLOCKE, OP_CAP, OP_REINICIAR, OP_VOLTAR, OP_N };
 static int g_menu_mode, g_menu_on, g_menu_started, g_menu_page, g_menu_sel, g_menu_dirty = 1, g_menu_confirm = -1;
 static float g_menu_fade;                 /* 0..1 */
 static int g_menu_target;                 /* 1 = aparecendo, 0 = sumindo */
@@ -97,23 +97,24 @@ const char *idioma_jogo_save(void);
 extern int g_lang_select;                 /* input.c: tela de idioma do jogo aberta */
 
 /* ---- arquivo de opções (chave=valor, UTF-8) */
+#include "options_file.h"
 static void opcoes_set(const char *k, const char *v) {
-    const char *path = getenv("OPCOES"); if (!path || !*path) return;
-    char *buf = NULL; size_t n = 0;
-    FILE *f = fopen(path, "rb");
-    if (f) { fseek(f, 0, SEEK_END); long L = ftell(f); fseek(f, 0, SEEK_SET); if (L > 0 && L < 1 << 20) { buf = malloc((size_t)L + 1); n = fread(buf, 1, (size_t)L, f); buf[n] = 0; } fclose(f); }
-    f = fopen(path, "wb"); if (!f) { free(buf); return; }
-    size_t kl = strlen(k); int done = 0;
-    for (char *l = buf; l && *l;) {
-        char *e = strchr(l, '\n'); size_t len = e ? (size_t)(e - l) : strlen(l);
-        if (len > kl && !strncmp(l, k, kl) && l[kl] == '=') { if (!done) fprintf(f, "%s=%s\n", k, v); done = 1; }
-        else if (len) { fwrite(l, 1, len, f); if (l[len - 1] != '\r') fputc('\n', f); else fputc('\n', f); }
-        l = e ? e + 1 : l + len;
-    }
-    if (!done) fprintf(f, "%s=%s\n", k, v);
-    fclose(f); free(buf);
+#ifdef _WIN32
+    option_set(_wgetenv(L"OPCOES"), k, v);
+#else
+    option_set(getenv("OPCOES"), k, v);
+#endif
 }
 
+#ifdef _WIN32
+#define MODE_PATH _wgetenv(L"OPCOES")
+#else
+#define MODE_PATH getenv("OPCOES")
+#endif
+#define MODE_GET opc_ler
+#define MODE_SET opcoes_set
+#include "mode_settings.h"
+extern uint32_t active_seed;
 static int idioma_idx_de(const char *c) { for (int i = 0; i < 7; i++) if (c && !strcmp(c, k_idiomas[i])) return i; return -1; }
 static Uint8 *g_snd_buf; static Uint32 g_snd_len; static SDL_AudioSpec g_snd_spec; static SDL_AudioDeviceID g_snd_dev;
 /* coluna da esquerda: Opções, Mods, (Reiniciar jogo, só depois de começar), Sair */
@@ -127,7 +128,7 @@ static void menu_init(void) {
     const char *m = getenv("MENU"); g_menu_mode = m && *m && strcmp(m, "0");
     if (!g_menu_mode) return;
     g_menu_on = 1; g_menu_target = 1; g_menu_fade = 1; g_menu_sel = MS_JOGAR; g_turbo_tecla = 0;
-    if (getenv("RESET_DIRETO")) { g_menu_on = 0; g_menu_target = 0; g_menu_fade = 0; g_menu_started = 1; }   /* veio do "reiniciar jogo" */
+    if (getenv("RESUME_GAME_WINDOW")) { g_menu_on = 0; g_menu_target = 0; g_menu_fade = 0; g_menu_started = 1; }   /* veio do "reiniciar jogo" */
     const char *v = getenv("JOGO_VERSAO"); g_versao = v && (v[0] == 'R' || v[0] == 'S') && !v[1] ? v[0] : 0;
     g_tema = mu_tema(g_versao);
     const char *dir = getenv("CARTUCHOS");
@@ -157,7 +158,9 @@ extern volatile int g_opt_radar, g_opt_nuzlocke, g_opt_xp;
 int texpack_init(void); extern volatile int g_texpack_on, g_texpack_gen;   /* texturas personalizadas (texpack.c) */
 static const int k_xp_mult[5] = { 1, 2, 4, 6, 8 };
 static void menu_load_vals(void) {
+    g_op_val[OP_RANDOMIZER] = mode_enabled("randomizer");
     g_op_val[OP_RADAR] = g_opt_radar != 0;
+    g_op_val[OP_CAP] = g_opt_level_cap;
     g_op_val[OP_NUZLOCKE] = g_opt_nuzlocke != 0;
     g_op_val[OP_XP] = 0; for (int i = 0; i < 5; i++) if (k_xp_mult[i] == g_opt_xp) g_op_val[OP_XP] = i;
     g_op_val[OP_RES] = 0; for (int i = 0; i < 6; i++) if (k_res_ok[i] == g_res) g_op_val[OP_RES] = i;
@@ -170,7 +173,7 @@ static void menu_load_vals(void) {
     g_op_val[OP_IDIOMA_UI] = ui_lang();
     g_op_val[OP_VOLUME] = g_volume_pct;
 }
-static int menu_pending(void) { return g_op_val[OP_RENDER] != g_op_ini_render || g_op_val[OP_IDIOMA] != g_op_ini_idioma || mods_mudou(); }
+static int menu_pending(void) { return (g_op_val[OP_RANDOMIZER] ? stored_seed() : 0) != active_seed || g_op_val[OP_RENDER] != g_op_ini_render || g_op_val[OP_IDIOMA] != g_op_ini_idioma || mods_mudou(); }
 static void menu_open(void) {
     if (!g_menu_mode) return;
     g_menu_on = 1; g_menu_target = 1; g_menu_page = 0; g_menu_sel = MS_JOGAR; g_menu_confirm = -1; g_menu_dirty = 1;
@@ -186,7 +189,7 @@ static void som_jogar(void) {
 static void menu_play(int som) { g_menu_target = 0; g_menu_started = 1; g_cart_boost = 1; g_menu_dirty = 1; if (som) som_jogar(); }
 
 static int op_count(int i) {
-    static const int n[OP_N] = { 101, 2, 6, 3, 4, 2, 2, 2, 2, 4, 7, 2, 5, 2, 1, 1 };   /* (volume: 0 a 100%) */
+    static const int n[OP_N] = { 101, 2, 6, 3, 4, 2, 2, 2, 2, 4, 7, 2, 5, 2, 1, 2, 2, 1, 1 };   /* (volume: 0 a 100%) */
     if (i == OP_TEXTURAS) return texpack_init() > 0 ? 2 : 1;   /* (sem pacote na pasta texturas: nada a ligar) */
     return n[i];
 }
@@ -205,8 +208,11 @@ static const char *op_label(int i) {
     case OP_IDIOMA: return TR("Idioma do jogo", "Game language", "Idioma del juego", "ゲームの言語");
     case OP_RADAR: return TR("Poké Radar sempre carregado", "Poké Radar always charged", "Poké Radar siempre cargado", "ポケトレを常にフル充電");
     case OP_XP: return TR("XP ganho em batalha", "Battle XP gain", "EXP ganada en combate", "バトルで得る経験値");
+    case OP_RANDOMIZER: return "Randomizer";
+    case OP_SEED: return seed_button();
+    case OP_CAP: return "Level Cap";
     case OP_NUZLOCKE: return "Nuzlocke Mode";
-    case OP_REINICIAR: return TR("Reiniciar agora", "Restart now", "Reiniciar ahora", "今すぐ再起動");
+    case OP_REINICIAR: return TR("Reiniciar agora", "Restart Game", "Reiniciar ahora", "今すぐ再起動");
     default: return TR("Voltar", "Back", "Volver", "戻る");
     }
 }
@@ -230,6 +236,8 @@ static const char *op_value(int i, char *buf, int n) {
     case OP_FPS: return v ? TR("Ligado", "On", "Activado", "オン") : TR("Desligado", "Off", "Desactivado", "オフ");
     case OP_RADAR: return v ? TR("Ligado", "On", "Activado", "オン") : TR("Desligado", "Off", "Desactivado", "オフ");
     case OP_XP: if (!v) return TR("Normal", "Normal", "Normal", "通常"); snprintf(buf, n, "%dx", k_xp_mult[v % 5]); return buf;
+    case OP_RANDOMIZER:
+    case OP_CAP:
     case OP_NUZLOCKE: return v ? TR("Ligado", "On", "Activado", "オン") : TR("Desligado", "Off", "Desactivado", "オフ");
     }
     return "";
@@ -255,6 +263,8 @@ static void op_change(int i, int d) {
     case OP_IDIOMA: opcoes_set("idioma_jogo", k_idiomas[v]); break;
     case OP_RADAR: g_opt_radar = v; opcoes_set("radar_cheio", v ? "1" : "0"); break;   /* vale na hora */
     case OP_XP: g_opt_xp = k_xp_mult[v]; snprintf(num, sizeof num, "%d", k_xp_mult[v]); opcoes_set("xp", num); break;   /* vale na hora */
+    case OP_RANDOMIZER: toggle_randomizer(); g_op_val[i] = mode_enabled("randomizer"); break;
+    case OP_CAP: g_opt_level_cap = v; opcoes_set("level_cap", num); break;
     case OP_NUZLOCKE:
         if (v) { g_op_val[i] = 0; g_menu_page = 3; g_menu_sel = 1; break; }       /* ligar: antes, o aviso e a confirmação */
         g_opt_nuzlocke = 0; opcoes_set("nuzlocke", "0"); break;
@@ -367,20 +377,20 @@ static void menu_input(int dv, int dh, int ok, int back) {
         case MS_SAIR:
             if (g_menu_started && g_menu_confirm != MS_SAIR) { g_menu_confirm = MS_SAIR; break; }
             exit(0);
-        case MS_RESET:                                      /* volta à tela de continuar (o jogar.py abre de novo) */
+        case MS_RESET:                                      /* o jogar.py abre um novo processo */
             if (g_menu_confirm != MS_RESET) { g_menu_confirm = MS_RESET; break; }
-            fprintf(stderr, "[menu] reiniciar o jogo (volta à tela de continuar)\n"); exit(79);
+            fprintf(stderr, "[menu] reiniciar o jogo\n"); exit(79);
         }
         return;
     }
     if (g_menu_page == 4) { ctl_input(dv, dh, ok, back); return; }
     if (g_menu_page == 3) {                              /* confirmação do Nuzlocke: 0 = ativar, 1 = cancelar */
         if (dv || dh) g_menu_sel = !g_menu_sel;
-        if (back || (ok && g_menu_sel == 1)) { g_menu_page = 1; g_menu_sel = OP_NUZLOCKE; return; }
+        if (back || (ok && g_menu_sel == 1)) { g_menu_page = 1; g_menu_sel = OP_NUZLOCKE - 1; return; }
         if (ok && g_menu_sel == 0) {
             g_opt_nuzlocke = 1; g_op_val[OP_NUZLOCKE] = 1; opcoes_set("nuzlocke", "1");
             fprintf(stderr, "[menu] Nuzlocke Mode ligado\n");
-            g_menu_page = 1; g_menu_sel = OP_NUZLOCKE;
+            g_menu_page = 1; g_menu_sel = OP_NUZLOCKE - 1;
         }
         return;
     }
@@ -401,11 +411,13 @@ static void menu_input(int dv, int dh, int ok, int back) {
     int rows[OP_N], n = op_rows(rows);
     if (g_menu_sel >= n) g_menu_sel = n - 1;
     if (dv) { g_menu_sel = (g_menu_sel + dv + n) % n; g_menu_confirm = -1; }
+    if (dv && rows[g_menu_sel] == OP_SEED && !g_op_val[OP_RANDOMIZER]) g_menu_sel = (g_menu_sel + dv + n) % n;
     int it = rows[g_menu_sel];
     if (dh) op_change(it, dh);
     if (back) { g_menu_page = 0; g_menu_sel = MS_OPCOES; return; }
     if (ok) {
         if (it == OP_VOLTAR) { g_menu_page = 0; g_menu_sel = MS_OPCOES; }
+        else if (it == OP_SEED) { if (g_op_val[OP_RANDOMIZER]) generate_seed(); }
         else if (it == OP_REINICIAR) {
             if (g_menu_started && g_menu_confirm != OP_REINICIAR + 100) { g_menu_confirm = OP_REINICIAR + 100; return; }
             fprintf(stderr, "[menu] reiniciando para aplicar as opções\n"); exit(77);
@@ -623,16 +635,8 @@ static void menu_build(int W, int H) {
         }
     } else if (g_menu_page == 3) {
         mu_text(c, FM_PEQ, 28 * s, ML, 540 * s, 0xFFFF6B6B, 7 * s, "NUZLOCKE MODE");
-        static const char *const av[4][5] = {
-            { "Com o Nuzlocke ligado, todo Pokémon que desmaiar em batalha", "é APAGADO da sua equipe e do seu save, para sempre.",
-              "Não há como desfazer: reiniciar o jogo não o traz de volta.", "Se a equipe inteira desmaiar, o primeiro Pokémon fica (a equipe", "não pode ficar vazia). Ovos não são afetados." },
-            { "With Nuzlocke on, every Pokémon that faints in battle", "is DELETED from your party and your save, for good.",
-              "This cannot be undone: resetting the game won't bring it back.", "If the whole party faints, the first Pokémon stays (the party", "can't be empty). Eggs are not affected." },
-            { "Con el Nuzlocke activado, todo Pokémon que se debilite en combate", "se BORRA de tu equipo y de tu partida guardada, para siempre.",
-              "No se puede deshacer: reiniciar el juego no lo trae de vuelta.", "Si todo el equipo se debilita, el primer Pokémon se queda (el equipo", "no puede quedar vacío). Los Huevos no se ven afectados." },
-            { "Nuzlockeをオンにすると、バトルでひんしになったポケモンは", "手持ちとセーブデータから永久に削除されます。",
-              "元には戻せません：ゲームをリセットしても戻りません。", "手持ちが全員ひんしになった場合、先頭のポケモンは残ります", "（手持ちは空にできません）。タマゴは対象外です。" } };
-        for (int k = 0; k < 5; k++) mu_text(c, FM_PEQ, 30 * s, ML, 610 * s + k * 46 * s, k == 1 ? g_tema.text : mu_rgba(g_tema.dim, 240), 0, av[ui_lang()][k]);
+        mu_text(c, FM_PEQ, 30*s, ML, 640*s, g_tema.text, 0, "Fainted party members stay retired for this save.");
+        mu_text(c, FM_PEQ, 30*s, ML, 690*s, g_tema.text, 0, "A total party and PC wipe deletes this run’s active save.");
         static const char *const bt[4][2] = { { "Ativar Nuzlocke", "Cancelar" }, { "Turn on Nuzlocke", "Cancel" },
                                               { "Activar Nuzlocke", "Cancelar" }, { "Nuzlockeをオンにする", "キャンセル" } };
         for (int k = 0; k < 2; k++) {
@@ -708,7 +712,7 @@ static void menu_build(int W, int H) {
                 mu_fill(c, (int)(ML - 40 * s), (int)(y - lh * 0.68f), (int)(6 * s), (int)(lh * 0.95f), mu_rgba(0xFFFFFF, 230));
             }
             const char *lb = it < MR_ABRIR ? g_mod_nome[it] : it == MR_ABRIR ? TR("Abrir a pasta de mods", "Open the mods folder", "Abrir la carpeta de mods", "MODフォルダーを開く")
-                           : it == MR_REINICIAR ? (g_menu_confirm == OP_REINICIAR + 100 ? TR("Reiniciar? O que não foi salvo se perde", "Restart? Unsaved progress is lost", "¿Reiniciar? Se pierde lo no guardado", "再起動する？ セーブしていない進行は失われます") : TR("Reiniciar agora", "Restart now", "Reiniciar ahora", "今すぐ再起動"))
+                           : it == MR_REINICIAR ? (g_menu_confirm == OP_REINICIAR + 100 ? TR("Reiniciar? O que não foi salvo se perde", "Restart? Unsaved progress is lost", "¿Reiniciar? Se pierde lo no guardado", "再起動する？ セーブしていない進行は失われます") : TR("Reiniciar agora", "Restart Game", "Reiniciar ahora", "今すぐ再起動"))
                            : TR("Voltar", "Back", "Volver", "戻る");
             mu_text(c, FM_ITEM, fs, ML, y, sel ? g_tema.text : mu_rgba(g_tema.dim, 230), 1 * s, lb);
             if (it < MR_ABRIR) {
@@ -721,11 +725,11 @@ static void menu_build(int W, int H) {
         }
         if (mods_mudou())
             mu_text(c, FM_PEQ, 24 * s, ML, y0 + n * lh + 6 * s, mu_rgba(g_tema.dim, 220), 0,
-                    TR("* vale depois de reiniciar o jogo", "* applies after restarting the game", "* se aplica después de reiniciar el juego", "※ゲームの再起動後に反映されます"));
+                    TR("* vale depois de reiniciar o jogo", "Applies on game restart", "* se aplica después de reiniciar el juego", "※ゲームの再起動後に反映されます"));
     } else {
         int rows[OP_N], n = op_rows(rows); char buf[64];
         mu_text(c, FM_PEQ, 28 * s, ML, 540 * s, g_tema.accent, 7 * s, TR("OPÇÕES", "SETTINGS", "OPCIONES", "設定"));
-        float RW = 980 * s, st = (n > 13 ? 42 : n > 12 ? 48 : n > 11 ? 56 : 68) * s, bh = st - 4 * s, bt = bh * 0.73f, fi = (n > 13 ? 29 : n > 12 ? 31 : n > 11 ? 34 : 38) * s,   /* (muitas linhas: mais juntas) */
+        float RW = 980 * s, st = (n > 15 ? 38 : n > 13 ? 42 : n > 12 ? 48 : n > 11 ? 56 : 68) * s, bh = st - 4 * s, bt = bh * 0.73f, fi = (n > 13 ? 29 : n > 12 ? 31 : n > 11 ? 34 : 38) * s,   /* (muitas linhas: mais juntas) */
               y0 = (n > 13 ? 585 : n > 12 ? 600 : 620) * s, gap = 24 * s;
         /* grupos, separados por um espaço e uma linha: volume | vídeo, controle e idioma | funções de jogo
          * (Poké Radar, XP, Nuzlocke) | reiniciar e voltar */
@@ -735,13 +739,14 @@ static void menu_build(int W, int H) {
             float y = y0 + k * st + OP_GRUPO(it) * gap;
             if (k > 0 && OP_GRUPO(it) != OP_GRUPO(rows[k - 1]))   /* linha entre dois grupos */
                 mu_fill(c, (int)ML, (int)(y - bt - gap / 2 - 1 * s), (int)RW, 2 * s > 1 ? (int)(2 * s) : 1, mu_rgba(g_tema.dim, 140));
-            if (sel) {
+            int disabled = it == OP_SEED && !g_op_val[OP_RANDOMIZER];
+            if (sel && !disabled) {
                 mu_hgrad(c, (int)(ML - 40 * s), (int)(y - bt), (int)(RW + 80 * s), (int)bh, mu_rgba(g_tema.accent, 225), mu_rgba(g_tema.accent2, 30), 1);
                 mu_fill(c, (int)(ML - 40 * s), (int)(y - bt), (int)(6 * s), (int)bh, mu_rgba(0xFFFFFF, 230));
             }
             const char *lb = op_label(it);
             if (it == OP_REINICIAR && g_menu_confirm == OP_REINICIAR + 100) lb = TR("Reiniciar? O que não foi salvo se perde", "Restart? Unsaved progress is lost", "¿Reiniciar? Se pierde lo no guardado", "再起動する？ セーブしていない進行は失われます");
-            mu_text(c, FM_ITEM, fi, ML, y, sel ? g_tema.text : mu_rgba(g_tema.dim, 230), 1 * s, lb);
+            mu_text(c, FM_ITEM, fi, ML, y, disabled ? mu_rgba(g_tema.dim, 100) : sel ? g_tema.text : mu_rgba(g_tema.dim, 230), 1 * s, lb);
             if (it == OP_VOLUME) {                    /* barra: arrastar com o mouse, ou ← → de 5 em 5 */
                 const char *v = op_value(it, buf, sizeof buf);
                 float vw = 120 * s, bw = 380 * s, bx = ML + RW - vw - bw, by = y - 16 * s, th = 8 * s, f = g_op_val[OP_VOLUME] / 100.0f;
@@ -752,7 +757,7 @@ static void menu_build(int W, int H) {
                 float kr = (sel ? 15 : 12) * s;
                 mu_rrect(c, bx + bw * f - kr, by + th / 2 - kr, 2 * kr, 2 * kr, kr, sel ? mu_rgba(0xFFFFFF, 255) : mu_rgba(0xFFFFFF, 200));
                 g_vol_x0 = bx; g_vol_x1 = bx + bw;
-            } else if (it < OP_REINICIAR) {
+            } else if (it < OP_REINICIAR && it != OP_SEED) {
                 const char *v = op_value(it, buf, sizeof buf);
                 char vv[96]; snprintf(vv, sizeof vv, sel ? "‹  %s  ›" : "%s", v);
                 if ((it == OP_RENDER && g_op_val[it] != g_op_ini_render) || (it == OP_IDIOMA && g_op_val[it] != g_op_ini_idioma))
@@ -760,11 +765,11 @@ static void menu_build(int W, int H) {
                 float w = mu_text_w(FM_PEQ, 32 * s, 0, vv);
                 mu_text(c, FM_PEQ, 32 * s, ML + RW - w, y - 2 * s, sel ? g_tema.text : mu_rgba(g_tema.dim, 230), 0, vv);
             }
-            hit_add(100 + k, ML - 40 * s, y - bt, RW + 80 * s, bh);
+            if (!disabled) hit_add(100 + k, ML - 40 * s, y - bt, RW + 80 * s, bh);
         }
-        if (menu_pending())
+        if (g_op_val[OP_RANDOMIZER] || menu_pending())
             mu_text(c, FM_PEQ, 24 * s, ML, y0 + n * st + 3 * gap + 6 * s, mu_rgba(g_tema.dim, 220), 0,
-                    TR("* vale depois de reiniciar o jogo", "* applies after restarting the game", "* se aplica después de reiniciar el juego", "※ゲームの再起動後に反映されます"));
+                    TR("* vale depois de reiniciar o jogo", "Applies on game restart", "* se aplica después de reiniciar el juego", "※ゲームの再起動後に反映されます"));
     }
     /* status embaixo à esquerda */
     const char *ij = k_idioma_nome[ui_lang()][g_op_ini_idioma % 7];
@@ -930,7 +935,7 @@ static void menu_mouse(int x, int y, int click) {
             if (it == OP_VOLUME) {                   /* clique na barra (ou perto dela): pula para lá e começa a arrastar */
                 float s = g_ui_h / 1440.0f; if (g_ui_w / 2560.0f < s) s = g_ui_w / 2560.0f;
                 if (x >= g_vol_x0 - 30 * s && x <= g_vol_x1 + 30 * s) { g_vol_drag = 1; vol_arrastar(x, 0); }
-            } else if (it < OP_REINICIAR) {                 /* clique na metade esquerda volta, na direita avança */
+            } else if (it < OP_REINICIAR && it != OP_SEED) {                 /* clique na metade esquerda volta, na direita avança */
                 float s = g_ui_h / 1440.0f; if (g_ui_w / 2560.0f < s) s = g_ui_w / 2560.0f;
                 op_change(it, x < 128 * s + 980 * s * 0.75f ? (x < 128 * s + 980 * s * 0.5f ? -1 : 1) : 1);
             } else menu_input(0, 0, 1, 0);

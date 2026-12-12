@@ -14,6 +14,7 @@
  * Controle: botões na posição do 3DS (o de baixo é B, o da direita é A), analógico esquerdo =
  * direcional analógico, L2/R2 = L/R, Start/Back = START/SELECT.
  */
+#define _CRT_RAND_S
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
 #include <stdint.h>
@@ -25,6 +26,7 @@
 #endif
 #include <stdio.h>
 #include "plat.h"
+#include "rt.h"
 #include "idioma_ui.h"
 
 int g_display_on;
@@ -98,9 +100,14 @@ static void botoes_padrao(void) {                   /* por posição (como no 3D
 /* lê/grava no arquivo de opções: tecla_<ação>=código,código e botao_<ação>=n,n (vazio = padrão) */
 static int opc_ler(const char *k, char *v, int n) {
     const char *path = getenv("OPCOES"); if (!path || !*path) return 0;
-    FILE *f = fopen(path, "rb"); if (!f) return 0;
+    #ifdef _WIN32
+    FILE *f = _wfopen(_wgetenv(L"OPCOES"), L"rb");
+#else
+    FILE *f = fopen(path, "rb");
+#endif
+    if (!f) return 0;
     char l[512]; size_t kl = strlen(k); int ok = 0;
-    while (fgets(l, sizeof l, f)) if (!strncmp(l, k, kl) && l[kl] == '=') { char *s = l + kl + 1; s[strcspn(s, "\r\n")] = 0; snprintf(v, n, "%s", s); ok = 1; }
+    while (fgets(l, sizeof l, f)) { char *line = !strncmp(l,"\xef\xbb\xbf",3) ? l+3 : l; if (!strncmp(line, k, kl) && line[kl] == '=') { char *s = line + kl + 1; s[strcspn(s, "\r\n")] = 0; snprintf(v, n, "%s", s); ok = 1; } }
     fclose(f); return ok;
 }
 static volatile int g_turbo_mult = 2; static int g_mostrar_fps;
@@ -308,14 +315,14 @@ static unsigned utf8_next(const char **p) {
     else if (c >= 0x80) c = '?';
     *p = (const char *)s; return c;
 }
-static SDL_Texture *texto_tex(const char *txt, int *ow, int *oh) {   /* caixa escura com o texto (avisos, FPS) */
+static SDL_Texture *text_texture(int plain, const char *txt, int *ow, int *oh) {   /* caixa escura com o texto (avisos, FPS) */
     int nl = 1, lw = 0, W = 0;                                     /* (aceita várias linhas, separadas por \n) */
     for (const char *p = txt; *p;) { if (*p == '\n') { nl++; p++; if (lw > W) W = lw; lw = 0; continue; } lw += g_fonte_idx[glyph(utf8_next(&p))].w; }
     if (lw > W) W = lw;
     const int pad = 12, H = nl * FONTE_ALTURA + 2 * pad - 6;
     W += 2 * pad;
     uint32_t *px = calloc((size_t)W * H, 4); if (!px) return NULL;
-    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {          /* fundo escuro com cantos arredondados */
+    if (!plain) for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {          /* fundo escuro com cantos arredondados */
         int dx = x < 6 ? 6 - x : x >= W - 6 ? x - (W - 7) : 0, dy = y < 6 ? 6 - y : y >= H - 6 ? y - (H - 7) : 0;
         if (dx * dx + dy * dy > 36) continue;
         px[(size_t)y * W + x] = 0xD8000000u | 0x181818u;
@@ -328,7 +335,8 @@ static SDL_Texture *texto_tex(const char *txt, int *ow, int *oh) {   /* caixa es
             int a = g[y * gw + x], ty = y0 + y + pad - 3; if (!a || ty < 0 || ty >= H) continue;
             uint32_t *d = &px[(size_t)ty * W + x0 + x];
             int r = 0x18 + (255 - 0x18) * a / 255;                       /* texto branco sobre o fundo */
-            *d = 0xF0000000u | (uint32_t)r << 16 | (uint32_t)r << 8 | (uint32_t)r;
+            if (plain) *d = ((uint32_t)a << 24) | 0xffffffu;
+            else *d = 0xF0000000u | (uint32_t)r << 16 | (uint32_t)r << 8 | (uint32_t)r;
         }
         x0 += gw;
     }
@@ -338,19 +346,59 @@ static SDL_Texture *texto_tex(const char *txt, int *ow, int *oh) {   /* caixa es
     free(px);
     return t;
 }
+/* SDL owns the renderer on the window thread. Hold the guest at the loss
+ * hook while that thread presents the notice, then time the visible frame. */
+static SDL_atomic_t wipe_state;
+static const char *wipe_lines[2];
+
+static void show_game_over(const char *first, const char *last) {
+    if (!g_display_on) return;
+    wipe_lines[0] = first;
+    wipe_lines[1] = last;
+    SDL_AtomicSet(&wipe_state, 1);
+    Uint32 start = SDL_GetTicks();
+    while (SDL_AtomicGet(&wipe_state) == 1 && SDL_GetTicks()-start < 1500) SDL_Delay(5);
+    SDL_Delay(3500);
+}
+
+static void draw_game_over(void) {
+    static SDL_Texture *line[2];
+    static int w[2], h[2];
+    int ww, wh;
+    SDL_GetRendererOutputSize(g_ren, &ww, &wh);
+    SDL_SetRenderDrawColor(g_ren, 0, 0, 0, 255);
+    SDL_RenderClear(g_ren);
+    for (int i = 0; i < 2; ++i)
+        if (!line[i]) line[i] = text_texture(1, wipe_lines[i], &w[i], &h[i]);
+    float scale = fminf(wh/720.f, ww*0.94f / (1 + SDL_max(w[0], w[1])));
+    for (int i = 0; i < 2; ++i) {
+        SDL_Rect dst = {0, 0, (int)(w[i]*scale), (int)(h[i]*scale)};
+        dst.x = (ww-dst.w)/2;
+        dst.y = wh/2 - (i == 0 ? dst.h : 0);
+        if (line[i]) SDL_RenderCopy(g_ren, line[i], NULL, &dst);
+    }
+    SDL_RenderPresent(g_ren);
+    SDL_AtomicSet(&wipe_state, 2);
+}
+
 static void toast_build(void) {
     if (g_toast_tex) SDL_DestroyTexture(g_toast_tex);
-    g_toast_tex = texto_tex(g_toast, &g_toast_w, &g_toast_h);
+    g_toast_tex = text_texture(0, g_toast, &g_toast_w, &g_toast_h);
 }
 /* FPS na tela (opção "Mostrar FPS") e o aviso de acelerado ("» 2x"), no canto superior direito */
 static volatile double g_fps_atual;
+extern uint32_t active_seed;
+extern volatile int g_opt_nuzlocke;
 static void hud_draw(int ww, int wh) {
-    char t[64] = "";
-    if (g_mostrar_fps) snprintf(t, sizeof t, "%.0f fps", g_fps_atual);
+    char t[160] = "";
+    if (!g_mostrar_fps || g_menu_on) return;
+    snprintf(t, sizeof t, "%.0f fps", g_fps_atual);
     if (g_k_vel > 1) { size_t L = strlen(t); snprintf(t + L, sizeof t - L, "%s\xc2\xbb %dx", L ? "   " : "", g_k_vel); }
-    if (!*t || g_menu_on) return;
-    static char ult[64]; static SDL_Texture *tx; static int w, h;
-    if (!tx || strcmp(t, ult)) { if (tx) SDL_DestroyTexture(tx); tx = texto_tex(t, &w, &h); snprintf(ult, sizeof ult, "%s", t); }
+    if (active_seed) snprintf(t + strlen(t), sizeof t - strlen(t), "  Randomizer %u", (unsigned)active_seed);
+    if (g_opt_nuzlocke) strncat(t, "  Nuzlocke", sizeof t - strlen(t) - 1);
+    if (g_opt_level_cap && g_story_cap > 0 && g_story_cap < 100) snprintf(t + strlen(t), sizeof t - strlen(t), oras_cap_format(), g_story_cap);
+    static char ult[160]; static SDL_Texture *tx; static int w, h;
+    if (!tx || strcmp(t, ult)) { if (tx) SDL_DestroyTexture(tx); tx = text_texture(0, t, &w, &h); snprintf(ult, sizeof ult, "%s", t); }
     if (!tx) return;
     float sc = wh / 720.0f; if (sc < 0.75f) sc = 0.75f;
     int m = ww / 60;
@@ -611,6 +659,12 @@ static int window_thread(void *arg) {
     SDL_SemPost(ready);
     if (!g_tex) return 0;
     for (;;) {
+        if (SDL_AtomicGet(&wipe_state)) {
+            SDL_PumpEvents();
+            draw_game_over();
+            SDL_Delay(10);
+            continue;
+        }
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             switch (e.type) {
@@ -849,6 +903,8 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
 extern void (*g_ui_aviso)(const char *msg);
 static void ui_aviso_sdl(const char *msg) { toast(msg); g_toast_ms = strchr(msg, '\n') ? 10000 : 6000; }   /* avisos do jogo ficam mais tempo */
 void display_init(void) {
+    extern void (*g_ui_game_over)(const char *, const char *);
+    g_ui_game_over = show_game_over;
     g_ui_aviso = ui_aviso_sdl;
     { const char *v = getenv("VOLUME"); if (v && *v) { int x = atoi(v); g_volume_pct = x < 0 ? 0 : x > 100 ? 100 : x; } }
     if (getenv("AVISO_TESTE")) ui_aviso_sdl(getenv("AVISO_TESTE"));   /* depuração */

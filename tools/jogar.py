@@ -15,6 +15,7 @@ RUNTIME = os.path.join(RAIZ, 'runtime')
 WIN = os.name == 'nt'
 sys.path.insert(0, TOOLS)
 import ctr  # noqa: E402
+import oras_randomizer
 import romfs_build  # noqa: E402
 
 LANG = os.environ.get('IDIOMA', 'pt')          # idioma do programa (o lançador passa IDIOMA=pt/en/es/ja)
@@ -79,6 +80,64 @@ def opcoes_ler():
     return o
 
 
+def initial_seed(wiped_seed=None):
+    """Persist the seed under the menu lock on first enable or a total wipe."""
+    import secrets
+    from contextlib import contextmanager
+
+    @contextmanager
+    def settings_lock():
+        if WIN:
+            import ctypes
+            from ctypes import wintypes
+            api = ctypes.WinDLL('kernel32', use_last_error=True)
+            api.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+            api.CreateMutexW.restype = wintypes.HANDLE
+            api.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            api.ReleaseMutex.argtypes = api.CloseHandle.argtypes = [wintypes.HANDLE]
+            lock = api.CreateMutexW(None, False, r'Local\OracionSeisOptions')
+            if not lock:
+                raise ctypes.WinError(ctypes.get_last_error())
+            try:
+                if api.WaitForSingleObject(lock, 0xffffffff) not in (0, 0x80):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                try:
+                    yield
+                finally:
+                    api.ReleaseMutex(lock)
+            finally:
+                api.CloseHandle(lock)
+        else:
+            import fcntl
+            with open(OPCOES + '.lock', 'a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                yield
+
+    with settings_lock():
+        options = opcoes_ler()
+        old = options.get('randomizer_seed', '0')
+        if options.get('randomizer') != '1' or (wiped_seed is None and old != '0'):
+            return options
+        with open(OPCOES, 'rb') as f:
+            data = f.read()
+        import re
+        seed = str(1 + secrets.randbelow(0xffffffff))
+        while wiped_seed is not None and seed in (old, str(wiped_seed)):
+            seed = str(1 + secrets.randbelow(0xffffffff))
+        line = b'randomizer_seed=' + seed.encode('ascii')
+        pattern = rb'(?m)^([ \t]*(?:\xef\xbb\xbf)?[ \t]*)randomizer_seed[ \t]*=[^\r\n]*'
+        data, matches = re.subn(pattern, lambda m: m[1]+line, data)
+        if not matches:
+            data += (b'' if data.endswith(b'\n') else b'\n') + line + b'\n'
+        with open(OPCOES + '.new', 'wb') as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(OPCOES + '.new', OPCOES)
+        options['randomizer_seed'] = seed
+        return options
+
+
 def opcoes_env():
     """opcoes.txt -> variáveis que o jogo lê"""
     o, e = opcoes_ler(), {}
@@ -92,6 +151,12 @@ def opcoes_env():
     if o.get('idioma') in ('pt', 'en', 'es', 'ja'): e['IDIOMA'] = o['idioma']   # idioma do programa
     if o.get('radar_cheio') in ('0', '1'): e['RADAR_CHEIO'] = o['radar_cheio']   # Poké Radar sempre carregado
     if o.get('xp') in ('1', '2', '4', '6', '8'): e['XP_MULT'] = o['xp']   # XP ganho em batalha (multiplicador)
+    if o.get('randomizer') == '1' and o.get('randomizer_seed', '0') == '0':
+        o = initial_seed()
+    seed = o.get('randomizer_seed', '0')
+    enabled = o.get('randomizer') == '1' and seed.isascii() and seed.isdecimal() and len(seed) <= 10
+    e['ACTIVE_SEED'] = seed if enabled and 0 < int(seed) <= 0xffffffff else '0'
+    e['LEVEL_CAP'] = '1' if o.get('level_cap') == '1' else '0'
     if o.get('nuzlocke') in ('0', '1'): e['NUZLOCKE'] = o['nuzlocke']   # Nuzlocke Mode
     if o.get('texturas') in ('0', '1'): e['TEXTURAS'] = o['texturas']
     if o.get('volume', '').isdigit(): e['VOLUME'] = o['volume']        # volume do som (0 a 100)   # texturas personalizadas ligadas/desligadas
@@ -138,7 +203,7 @@ def mods_disponiveis(program_id):
                   if os.path.isdir(os.path.join(MODS, m)) and mod_romfs(os.path.join(MODS, m), program_id))
 
 
-def mods_preparar(n, jogo, d):
+def mods_preparar(n, jogo, d, seed=0):
     """mods ligados (opcoes.txt: mods=a|b): monta um RomFS virtual com os arquivos do .3ds e, por cima, os dos
     mods (o último da lista vence). O runtime lê os dados do .3ds ("@offset") ou do arquivo do mod."""
     try:
@@ -159,7 +224,7 @@ def mods_preparar(n, jogo, d):
     disp = mods_disponiveis(n.program_id)
     ativos = [m for m in lig if m in disp]
     env = {'MODS_DIR': MODS, 'MODS_LISTA': '|'.join(disp), 'MODS_ATIVOS': '|'.join(ativos)}
-    if not ativos:
+    if not ativos and not seed:
         return env
     rf = ctr.Romfs(n)
     tam, fonte = {}, {}
@@ -176,6 +241,22 @@ def mods_preparar(n, jogo, d):
                 else: novos += 1
                 tam[rel] = os.path.getsize(full); fonte[rel] = full.replace('\\', '/')
     saida = os.path.join(d, 'romfs_mods')
+    if seed:
+        # A session owns its overlay until its process exits, including concurrent launches.
+        saida = os.path.join(d, 'randomizer-' + uuid.uuid4().hex)
+        os.mkdir(saida)
+        def read(path):
+            src = fonte[path]
+            if src.startswith('@'):
+                return n.read(int(src[1:]) - n.base, tam[path])
+            with open(src, 'rb') as f:
+                return f.read()
+        try:
+            for path, src in oras_randomizer.prepare(seed, read, saida).items():
+                fonte[path], tam[path] = src, os.path.getsize(src)
+        except Exception:
+            shutil.rmtree(saida)
+            raise
     romfs_build.gerar(sorted(tam.items()), saida, fonte, quiet=True)
     passo(L(f'mods ligados: {", ".join(ativos)} ({trocados} arquivos trocados, {novos} novos)',
             f'mods enabled: {", ".join(ativos)} ({trocados} files replaced, {novos} new)',
@@ -407,13 +488,24 @@ def main():
         romfs = f.read().strip()
     base = dict(os.environ)
     smoke = '--smoke-test' in sys.argv
+    save_root = os.path.join(d, base.get('SAVE_DIR') or 'save')
+    if not smoke:
+        archive = os.path.join(save_root, 'savedata')
+        interrupted = os.path.isfile(os.path.join(save_root, 'wipe.pending'))
+        legacy_empty = (os.path.isfile(archive + '.formato') and
+                        os.path.isdir(archive) and not os.listdir(archive))
+        if interrupted or legacy_empty:
+            clear_wiped_save(save_root)
     if not smoke:
         backup_save(d)                                  # cópia do save antes de jogar (backups/, as 5 últimas)
     while True:
         env = dict(base)
         env.update(opcoes_env())                    # escolhas do menu (opcoes.txt): valem a cada abertura
         env.pop('ROMFS_META', None)
-        env.update(mods_preparar(n, jogo, d))       # mods (pasta mods/): RomFS com os arquivos trocados
+        if n.program_id not in (0x000400000011C400, 0x000400000011C500):
+            env['ACTIVE_SEED'] = '0'
+        seed = int(env['ACTIVE_SEED'])
+        env.update(mods_preparar(n, jogo, d, seed))       # mods (pasta mods/): RomFS com os arquivos trocados
         env['JOGO_3DS'] = jogo
         env['JOGO_3DS_ROMFS'] = romfs
         env.setdefault('FPS', '30')
@@ -449,18 +541,27 @@ def main():
                         sys.exit(f'Game exited before 10s (status {result.returncode}): {log_path}')
             finally:
                 shutil.rmtree(save)
+                if seed: shutil.rmtree(env['ROMFS_META'])
             with open(log_path, encoding='utf-8', errors='replace') as log:
                 output = log.read()
             if '[gsp] quadro ' not in output or any(tag in output for tag in ('[watchdog]', '[fatal]', '[crash]')):
                 sys.exit(f'Boot progress could not be verified: {log_path}')
             print('10-second smoke passed (GSP frame progress).', flush=True)
             return
-        with open(log_path, 'w') as log:
-            r = subprocess.run([exe, 'image.pack'], cwd=d, env=env, stderr=log)
-        base.pop('RESET_DIRETO', None)
-        if r.returncode == 79:                  # menu: "reiniciar jogo": abre de novo direto na tela de continuar
+        try:
+            with open(log_path, 'w') as log:
+                r = subprocess.run([exe, 'image.pack'], cwd=d, env=env, stderr=log)
+        finally:
+            if seed: shutil.rmtree(env['ROMFS_META'])
+        base.pop('RESUME_GAME_WINDOW', None)
+        if r.returncode == 80:
+            clear_wiped_save(save_root)
+            initial_seed(wiped_seed=seed)
+            base['RESUME_GAME_WINDOW'] = '1'
+            continue
+        if r.returncode == 79:                  # menu: "reiniciar jogo": abre um novo processo
             passo(L('reiniciando o jogo', 'resetting the game', 'reiniciando el juego', 'ゲームをリセット中'))
-            base['RESET_DIRETO'] = '1'
+            base['RESUME_GAME_WINDOW'] = '1'
             continue
         if r.returncode == 77:                  # menu: "reiniciar agora" (renderizador ou idioma trocado)
             passo(L('reiniciando o jogo com as novas opções', 'restarting the game with the new settings', 'reiniciando el juego con las nuevas opciones', '新しい設定でゲームを再起動中'))
@@ -481,6 +582,23 @@ def main():
                 f'el juego terminó con código {r.returncode}; mira {os.path.join(d, "jogo.log")}',
                 f'ゲームがコード {r.returncode} で終了しました。{os.path.join(d, "jogo.log")} を確認してください'), flush=True)
         sys.exit(3)
+
+
+def clear_wiped_save(root):
+    # The directory itself is the FS formatted bit. Its format parameters
+    # and the run records are siblings, outside the recursive removal.
+    marker = os.path.join(root, 'wipe.pending')
+    with open(marker, 'ab'):
+        pass
+    archive = os.path.join(root, 'savedata')
+    if os.path.isdir(archive):
+        shutil.rmtree(archive)
+    for pattern in ('savedata.formato', 'nuzlocke-????????.dat',
+                    'nuzlocke-????????.dat.zones', 'nuzlocke-????????.dat.field-zones',
+                    'starter-kit-????????.dat'):
+        for path in glob.glob(os.path.join(glob.escape(root), pattern)):
+            os.remove(path)
+    os.remove(marker)
 
 
 def backup_save(d):

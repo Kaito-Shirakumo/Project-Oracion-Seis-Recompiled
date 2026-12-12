@@ -114,6 +114,23 @@ void call_indirect(Ctx *c, uint32_t addr);   /* tabela endereço -> função */
 #define TAIL(f) do { c->tret = ret_; f(c); return; } while (0)
 /* verificação contra o interpretador (gerado com RECOMP_VERIFY=1; ligado em tempo de execução com VERIFICAR) */
 extern volatile int g_vfy;
+extern volatile int g_opt_nuzlocke;
+extern volatile int g_opt_level_cap, g_story_cap;
+void oras_cap_xp(Ctx *c);
+int oras_bag_locked(Ctx *c);
+int oras_ball_locked(uint32_t battle_mon);
+void oras_wild_party(Ctx *c);
+unsigned oras_roll_species(void);
+void oras_roll_gift(uint32_t record);
+void oras_skip_oldale_tour(void);
+void oras_finish_ball_gift(uint32_t slot);
+int oras_starter_gift(Ctx *c);
+int oras_keep_candy(uint32_t bag, unsigned item);
+void oras_battle_tick(uint32_t proc);
+void oras_battle_complete(void);
+int oras_message(Ctx *c);
+void oras_defeat(uint32_t battle);
+const char *oras_cap_format(void);
 extern volatile int g_opt_xp;              /* opção do menu: multiplicador do XP ganho em batalha (gancho de tools/recomp.py) */
 extern volatile int g_opt_radar;           /* opção do menu: Poké Radar sempre carregado (ganchos de tools/recomp.py) */
 int vfy_entry(Ctx *c, uint32_t addr, void (*fn)(Ctx *));

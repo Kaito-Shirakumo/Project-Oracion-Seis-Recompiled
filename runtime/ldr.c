@@ -25,6 +25,51 @@ typedef struct {
     uint32_t mapped;          /* endereço onde o jogo carregou (0 = não carregado) */
 } Module;
 
+/* Gift records are linked rodata; the selection screen uses a separate data table.
+ * Validate the retail layout before changing either copy. */
+static uint32_t field_gifts;
+
+void oras_roll_gift(uint32_t record) {
+    extern uint32_t active_seed;
+    if (!active_seed || !field_gifts || record < field_gifts) return;
+    uint32_t offset = record - field_gifts;
+    if (offset >= 3*0x24 && offset < 28*0x24 && offset % 0x24 == 0) {
+        MEM16(record) = oras_roll_species();
+        MEM8(record+4) = 0; /* base form */
+    }
+}
+
+static void randomize_starters(const Module *m) {
+    extern uint32_t active_seed;
+    int display = !strcmp(m->name, "DllPoke3Select");
+    if (!display && strcmp(m->name, "DllField")) return;
+    static const unsigned gift[] = {0,1,2,28,29,30,31,32,33,34,35,36};
+    if (!display) {
+        if (0x806c + 37 * 0x24 > m->seg_size[1]) return;
+        field_gifts = m->seg_addr[1] + 0x806c;
+        return;
+    }
+    if (!active_seed || !field_gifts || 11 * 0x54 + 2 > m->data_size) return;
+    /* Each group is independent. A modded starter species is also eligible. */
+    for (unsigned i = 0; i < 12; ++i) {
+        unsigned species = MEM16(m->data_addr + 0x54*i);
+        if (!species || species > 721) return;
+    }
+    for (unsigned i = 0; i < 12; ++i) {
+        unsigned species;
+        int duplicate;
+        do {
+            species = oras_roll_species();
+            duplicate = 0;
+            for (unsigned j = i - i%3; j < i; ++j)
+                duplicate |= MEM16(m->data_addr + 0x54*j) == species;
+        } while (duplicate);
+        MEM16(m->data_addr + 0x54*i) = species;
+        MEM16(field_gifts + 0x24*gift[i]) = species;
+        MEM8(field_gifts + 0x24*gift[i] + 4) = 0;
+    }
+}
+
 static Module g_mods[160]; static int g_nmods;
 static uint32_t g_crs;        /* endereço do CRS reajustado */
 /* a janela usa para saber o contexto (batalha, mochila...) e arrumar a tela de baixo */
@@ -144,8 +189,10 @@ int ldr(Ctx *c, uint32_t *cmd) {
         /* segmentos -> código e dados recompilados/ligados na nossa imagem */
         uint32_t segt = MEM32(dst + 0xC8), nseg = MEM32(dst + 0xCC);
         for (uint32_t i = 0; i < nseg && i < 6; i++) MEM32(segt + i * 12) = m->seg_addr[i];
+        randomize_starters(m);
         register_module(dst, auto_link);
         m->mapped = dst;
+        if (!strcmp(name, "DllField")) oras_skip_oldale_tour();
         cmd[0] = (id << 16) | 0x80; cmd[1] = 0; cmd[2] = size; return 1;
     }
     case 0x0005: {                 /* UnloadCRO(mapeado, 0, processo) */

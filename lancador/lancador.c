@@ -13,6 +13,7 @@
  *
  * Compilar (llvm-mingw): ver compilar.sh / compilar.bat.
  */
+#define _CRT_RAND_S
 #ifndef UNICODE
 #define UNICODE
 #endif
@@ -40,8 +41,8 @@ static const wchar_t *const k_lang_codw[4] = { L"pt", L"en", L"es", L"ja" };
 static const char *const k_lang_nome[4] = { "Português", "English", "Español", "日本語" };
 
 /* ------------------------------------------------------------------ estado */
-enum { ST_INICIO, ST_PREP, ST_JOGO, ST_ERRO, ST_IDIOMA };
-enum { B_ESCOLHER, B_JOGAR, B_TROCAR, B_TENTAR, B_DETALHES, B_REFAZER, B_IDIOMA, B_SAIR, B_L0, B_L1, B_L2, B_L3, B_N };   /* B_L*: os 4 idiomas */
+enum { ST_INICIO, ST_PREP, ST_JOGO, ST_ERRO, ST_MODES, ST_IDIOMA };
+enum { B_ESCOLHER, B_JOGAR, B_TROCAR, B_TENTAR, B_DETALHES, B_REFAZER, B_IDIOMA, B_SAIR, B_L0, B_L1, B_L2, B_L3, B_MODES, B_RANDOM, B_SEED, B_NUZ, B_CAP, B_BACK, B_N };   /* B_L*: os 4 idiomas */
 #define WM_APP_LINE (WM_APP + 1)                     /* lParam: char* UTF-8 (liberar) */
 #define WM_APP_DONE (WM_APP + 3)                     /* wParam: código de saída do jogar.py (ou 1000 = não iniciou, 1001 = interrompido) */
 #define WM_APP_GAME (WM_APP + 4)                     /* o jogo abriu */
@@ -95,23 +96,13 @@ static int opc_get(const char *k, char *v, int n) {
     }
     fclose(f); return ok;
 }
-static void opc_set(const char *k, const char *v) {
-    char *buf = NULL; size_t n = 0;
-    FILE *f = _wfopen(g_opc, L"rb");
-    if (f) { fseek(f, 0, SEEK_END); long L = ftell(f); fseek(f, 0, SEEK_SET); if (L > 0 && L < 1 << 20) { buf = malloc((size_t)L + 1); n = fread(buf, 1, (size_t)L, f); buf[n] = 0; } fclose(f); }
-    f = _wfopen(g_opc, L"wb"); if (!f) { free(buf); return; }
-    size_t kl = strlen(k); int done = 0;
-    for (char *l = buf; l && *l;) {
-        char *e = strchr(l, '\n'); size_t len = e ? (size_t)(e - l) : strlen(l);
-        while (len && (l[len - 1] == '\r')) len--;
-        if (len > kl && !strncmp(l, k, kl) && l[kl] == '=') { if (!done) fprintf(f, "%s=%s\n", k, v); done = 1; }
-        else if (len) { fwrite(l, 1, len, f); fputc('\n', f); }
-        l = e ? e + 1 : l + strlen(l);
-    }
-    if (!done) fprintf(f, "%s=%s\n", k, v);
-    fclose(f); free(buf);
-}
+#include "../runtime/options_file.h"
+static void opc_set(const char *k, const char *v) { option_set(g_opc, k, v); }
 /* primeira vez com este lançador: traz as escolhas do lancador.ini antigo e do jogo.txt do jogar.bat */
+#define MODE_PATH g_opc
+#define MODE_GET opc_get
+#define MODE_SET opc_set
+#include "../runtime/mode_settings.h"
 static void opc_migrar(void) {
     if (file_exists(g_opc)) return;
     wchar_t ini[MAX_PATH]; path_join(ini, MAX_PATH, g_root, L"lancador.ini");
@@ -282,7 +273,8 @@ static void sair(void) {
 static int botoes(int *b) {
     int n = 0;
     switch (g_state) {
-    case ST_INICIO: if (g_rom[0] && g_versao) b[n++] = B_JOGAR; b[n++] = B_ESCOLHER; b[n++] = B_IDIOMA; b[n++] = B_SAIR; break;
+    case ST_INICIO: if (g_rom[0] && g_versao) b[n++] = B_JOGAR; b[n++] = B_ESCOLHER; b[n++] = B_MODES; b[n++] = B_IDIOMA; b[n++] = B_SAIR; break;
+    case ST_MODES: b[n++] = B_RANDOM; b[n++] = B_SEED; b[n++] = B_NUZ; b[n++] = B_CAP; b[n++] = B_BACK; break;
     case ST_IDIOMA: for (int i = 0; i < 4; i++) b[n++] = B_L0 + i; break;
     case ST_PREP: break;
     case ST_ERRO: if (g_rom[0]) b[n++] = B_TENTAR; b[n++] = B_DETALHES; if (g_rom[0] && !g_err_tools) b[n++] = B_REFAZER; b[n++] = B_ESCOLHER; b[n++] = B_SAIR; break;
@@ -301,6 +293,12 @@ static void ativar(int id) {
         if (MessageBoxW(g_wnd, TR(L"Recompilar o jogo inteiro do zero a partir da ROM?\n\nUse se o jogo estiver fechando sozinho ou se algo parecer quebrado depois de uma atualização. Leva de 10 a 40 minutos, como na primeira vez. O save não é apagado.", L"Rebuild the whole game from scratch from the ROM?\n\nUse it if the game keeps closing or something looks broken after an update. It takes 10 to 40 minutes, like the first time. Your save is not deleted.", L"¿Recompilar todo el juego desde cero a partir de la ROM?\n\nÚsalo si el juego se cierra solo o si algo parece roto después de una actualización. Tarda de 10 a 40 minutos, como la primera vez. La partida guardada no se borra.", L"ROMからゲーム全体を一から再コンパイルしますか？\n\nゲームが勝手に終了する場合や、更新後に何かがおかしい場合に使ってください。初回と同じく10〜40分かかります。セーブデータは削除されません。"),
                         L"Project Oracion Seis Recompiled", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES) start(1);
         break;
+    case B_MODES: g_state = ST_MODES; g_sel = B_RANDOM; g_dirty = 1; break;
+    case B_RANDOM: toggle_randomizer(); g_dirty = 1; break;
+    case B_SEED: if (mode_enabled("randomizer")) generate_seed(); g_dirty = 1; break;
+    case B_CAP: opc_set("level_cap", mode_enabled("level_cap") ? "0" : "1"); g_dirty = 1; break;
+    case B_NUZ: opc_set("nuzlocke", mode_enabled("nuzlocke") ? "0" : "1"); g_dirty = 1; break;
+    case B_BACK: g_state = ST_INICIO; g_sel = B_MODES; g_dirty = 1; break;
     case B_DETALHES: detalhes(); break;
     case B_IDIOMA: g_state = ST_IDIOMA; g_sel = B_L0 + g_lang; g_dirty = 1; break;
     case B_L0: case B_L1: case B_L2: case B_L3: {        /* idioma escolhido: guarda e segue */
@@ -323,6 +321,12 @@ static const char *rotulo(int id) {
     case B_TENTAR: return TR("TENTAR DE NOVO", "TRY AGAIN", "REINTENTAR", "もう一度");
     case B_DETALHES: return TR("VER DETALHES", "SHOW DETAILS", "VER DETALLES", "詳細を見る");
     case B_REFAZER: return TR("RECOMPILAR TUDO", "REBUILD EVERYTHING", "RECOMPILAR TODO", "すべて再コンパイル");
+    case B_MODES: return "Gameplay settings";
+    case B_RANDOM: return mode_enabled("randomizer") ? "Randomizer   On" : "Randomizer   Off";
+    case B_SEED: return seed_button();
+    case B_CAP: return mode_enabled("level_cap") ? "Level Cap   On" : "Level Cap   Off";
+    case B_NUZ: return mode_enabled("nuzlocke") ? "Nuzlocke Mode   On" : "Nuzlocke Mode   Off";
+    case B_BACK: return "Back";
     case B_IDIOMA: return TR("IDIOMA", "LANGUAGE", "IDIOMA", "言語");
     case B_L0: case B_L1: case B_L2: case B_L3: return k_lang_nome[id - B_L0];
     case B_SAIR: return TR("SAIR", "QUIT", "SALIR", "終了");
@@ -348,6 +352,7 @@ static void build_base(void) {
     /* menu à esquerda (como o do jogo) */
     int b[B_N], n = botoes(b);
     float y0 = 820 * s;
+    if (g_state == ST_MODES) mu_text(c, FM_PEQ, 28*s, ML, 720*s, g_tema.dim, 0, "Applies on game restart");
     if (g_state == ST_IDIOMA) {                          /* escolha do idioma do programa (o pedido, nas 4 línguas) */
         static const char *const pede[4] = { "Escolha o idioma do programa", "Choose the program language", "Elige el idioma del programa", "プログラムの言語を選んでください" };
         for (int i = 0; i < 4; i++) mu_text(c, FM_PEQ, 28 * s, ML, 560 * s + i * 44 * s, i == g_sel - B_L0 ? g_tema.text : mu_rgba(g_tema.dim, 230), 0, pede[i]);
@@ -370,13 +375,14 @@ static void build_base(void) {
     for (int k = 0; k < n; k++) {
         int id = b[k]; if (id == B_JOGAR) continue;           /* jogar = o cartucho */
         float y = y0; y0 += 96 * s;
-        int sel = g_sel == id;
+        int disabled = id == B_SEED && !mode_enabled("randomizer");
+        int sel = g_sel == id && !disabled;
         if (sel) {
             mu_hgrad(c, (int)(ML - 40 * s), (int)(y - 54 * s), (int)(720 * s), (int)(76 * s), mu_rgba(g_tema.accent, 235), mu_rgba(g_tema.accent2, 0), 1);
             mu_fill(c, (int)(ML - 40 * s), (int)(y - 54 * s), (int)(6 * s), (int)(76 * s), mu_rgba(0xFFFFFF, 230));
         }
-        mu_text(c, FM_ITEM, 42 * s, ML, y, sel ? g_tema.text : mu_rgba(g_tema.dim, 220), 3 * s, rotulo(id));
-        hit(id, ML - 40 * s, y - 54 * s, 720 * s, 76 * s);
+        mu_text(c, FM_ITEM, (id == B_SEED ? 32 : 42) * s, ML, y, disabled ? mu_rgba(g_tema.dim, 100) : sel ? g_tema.text : mu_rgba(g_tema.dim, 220), 3 * s, rotulo(id));
+        if (!disabled) hit(id, ML - 40 * s, y - 54 * s, 720 * s, 76 * s);
     }
     /* canto inferior direito: cartucho, rótulo, ROM e progresso */
     g_cart_sz = 460 * s; g_cart_cx = W - 330 * s; g_cart_cy = H - 540 * s;
@@ -488,7 +494,9 @@ static void on_line(char *w) {
 static void nav(int d) {
     int b[B_N], n = botoes(b); if (!n) return;
     int k = 0; for (int i = 0; i < n; i++) if (b[i] == g_sel) k = i;
-    k = (k + d + n) % n; g_sel = b[k]; g_dirty = 1;
+    k = (k + d + n) % n;
+    if (b[k] == B_SEED && !mode_enabled("randomizer")) k = (k + d + n) % n;
+    g_sel = b[k]; g_dirty = 1;
 }
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
@@ -500,6 +508,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (wp == VK_ESCAPE) {
             if (g_state == ST_PREP) { g_stop = 1; if (g_job) TerminateJobObject(g_job, 1); }
             else if (g_state == ST_IDIOMA && g_idioma_ok) { g_state = ST_INICIO; g_sel = B_IDIOMA; g_dirty = 1; }
+            else if (g_state == ST_MODES) ativar(B_BACK);
             else sair();
             return 0; }
         if (g_state == ST_PREP) return 0;
