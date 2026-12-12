@@ -110,6 +110,13 @@ With **Show FPS** enabled, the HUD displays the active level cap. Story progress
   XY Project applies the same idea to the 3DS.
 * The Citra/Azahar projects, whose open work made understanding the 3DS possible at all.
 
+## Tested On (Developer System Specs)
+
+* **OS:** Windows 11 (64-bit)
+* **CPU:** AMD Ryzen 9 7950X3D
+* **RAM:** 32 GB Corsair Vengeance DDR5-6000 MT/s
+* **GPU:** AMD Radeon RX 9070 XT
+
 ## License
 
 Copyright © 2026 Kimiroto.
