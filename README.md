@@ -1,6 +1,19 @@
-# Project Oracion Seis
+# Project Oracion Seis Recompiled
 
-Native Windows x64 port of Pokémon Omega Ruby and Alpha Sapphire, based on the XY Project runtime and ARM-to-C recompiler.
+A feature-complete native Windows x64 port of **Pokémon Omega Ruby and Alpha Sapphire**, created in my free time out of boredom.
+
+> **Credits & Disclaimer:** I did not build the underlying recompilation engine myself — this project is completely based on the [**XY Project**](https://github.com/pedroedilbertocruz-maker) runtime and ARM-to-C recompiler created by **Kimiroto**. All credit for the core 3DS static recompilation goes to the original *XY Project* author and contributors.
+
+## Key Features (Configurable in Launcher & In-Game Settings)
+* **True 1–721 Full-Dex Randomizer:** Unlike traditional 1:1 static randomizers, every wild encounter, starter (including dynamic localized dialogue updates), gift Pokémon, static battle, and trainer party member is rolled fresh from all **721 National Pokédex species** — complete with a built-in **Generate New Seed** option.
+* **Built-in Hardcore Nuzlocke Mode:** Enforces true permadeath (`0 HP` stays retired), strict one-encounter-per-area rules (including Dupes & Shiny clauses), scaled opponent rosters (2× Pokémon for regular trainers, full 6-Pokémon teams for rivals, Team Magma/Aqua, Gym Leaders, Elite Four & Champion), a starter kit, and an automatic save wipe on total defeat.
+* **Story-Milestone Level Cap:** Automatically caps Pokémon experience across 17 story milestones up to Champion Steven (`Lv. 59`, unlocked after victory).
+
+*(All randomizer and challenge modes are optional, `Off` by default, and can be toggled individually in the settings.)*
+
+---
+
+## Quick Start
 
 Open **Project Oracion Seis Recompiled.exe** and select a decrypted cartridge image. Keep the image accessible while playing. The first launch extracts the executable and modules, recompiles them and links a native game executable. Subsequent launches use the local build. Starting or restarting the game leaves the opening, title screen and language confirmation under player control. The launcher, compiler, Python and SDL2 are included in this folder.
 
@@ -84,44 +97,36 @@ With **Show FPS** enabled, the HUD displays the active level cap. Story progress
 | [SDL2](https://github.com/libsdl-org/SDL) | Window, input, audio | zlib |
 | [SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB) | Community controller mappings | zlib |
 | [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) | C/C++ compiler on Windows | Apache-2.0 with LLVM exceptions |
-| [Python embeddable](https://www.python.org/downloads/windows/) | Build scripts on Windows | PSF |
+| Python embeddable | Build scripts on Windows | PSF |
 
-### Fonts (rendered into bitmaps in `runtime/fonte_menu.h` and `runtime/fonte_aviso.h`)
+Fonts (rendered into bitmaps in runtime/fonte_menu.h and runtime/fonte_aviso.h)
 
-| Font | Use | License |
-|---|---|---|
-| [Inter](https://github.com/rsms/inter) (Rasmus Andersson) | Menu and launcher text | SIL Open Font License 1.1 |
-| [Noto Sans CJK JP](https://github.com/notofonts/noto-cjk) | Japanese text | SIL Open Font License 1.1 |
-| [DejaVu Sans Bold](https://dejavu-fonts.github.io/) | On-screen notices | DejaVu Fonts License (Bitstream Vera derivative) |
 
-### Documentation and references
+Font	Use	License
+Inter (Rasmus Andersson)	Menu and launcher text	SIL Open Font License 1.1
+Noto Sans CJK JP	Japanese text	SIL Open Font License 1.1
+DejaVu Sans Bold	On-screen notices	DejaVu Fonts License (Bitstream Vera derivative)
 
-* [3DBrew](https://www.3dbrew.org/) — the community wiki documenting the 3DS hardware, file formats (NCSD, NCCH,
-  ExeFS, RomFS, CRO), system calls and services. Most of the HLE kernel and services follow it.
-* [Azahar](https://github.com/azahar-emu/azahar) / [Citra](https://github.com/citra-emu/citra) — reference for
-  service behavior and the PICA200 GPU, the custom texture pack format and hash, and the default keyboard layout.
-* ARM Architecture Reference Manual (ARMv6, VFPv2, Thumb) — instruction semantics for the recompiler.
 
-### Inspiration
+Documentation and references
 
-* [N64Recomp](https://github.com/N64Recomp/N64Recomp) and
-  [Zelda64Recomp](https://github.com/Zelda64Recomp/Zelda64Recomp) (Mr-Wiseguy and contributors) showed that
-  static recompilation of a whole console game into a native PC port, with an HLE layer around it, is practical.
-  XY Project applies the same idea to the 3DS.
-* The Citra/Azahar projects, whose open work made understanding the 3DS possible at all.
+• 3DBrew — the community wiki documenting the 3DS hardware, file formats (NCSD, NCCH, ExeFS, RomFS, CRO), system calls and services. Most of the HLE kernel and services follow it.
+• Azahar / Citra — reference for service behavior and the PICA200 GPU, the custom texture pack format and hash, and the default keyboard layout.
+• ARM Architecture Reference Manual (ARMv6, VFPv2, Thumb) — instruction semantics for the recompiler.
 
-## Tested On (Developer System Specs)
+Inspiration
 
-* **OS:** Windows 11 (64-bit)
-* **CPU:** AMD Ryzen 9 7950X3D
-* **RAM:** 32 GB Corsair Vengeance DDR5-6000 MT/s
-* **GPU:** AMD Radeon RX 9070 XT
+• N64Recomp and Zelda64Recomp (Mr-Wiseguy and contributors) showed that static recompilation of a whole console game into a native PC port, with an HLE layer around it, is practical. XY Project applies the same idea to the 3DS.
+• The Citra/Azahar projects, whose open work made understanding the 3DS possible at all.
 
-## License
+Tested On (Developer System Specs)
+
+• OS: Windows 11 (64-bit)
+• CPU: AMD Ryzen 9 7950X3D
+• RAM: 32 GB Corsair Vengeance DDR5-6000 MT/s
+• GPU: AMD Radeon RX 9070 XT
+
+License
 
 Copyright © 2026 Kimiroto.
-
-The project's own code is released under the **GNU General Public License v2.0 or later** (see [LICENSE](LICENSE)),
-because it includes GPL components (Azahar/Citra audio core, faad2). Third-party components keep their own licenses
-listed above. 
-
+The project's own code is released under the GNU General Public License v2.0 or later (see LICENSE), because it includes GPL components (Azahar/Citra audio core, faad2). Third-party components keep their own licenses listed above.
