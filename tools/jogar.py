@@ -2,16 +2,22 @@
 Funciona no Windows (com as ferramentas baixadas pelo instalar.ps1) e no Linux.
 
   python tools/jogar.py caminho/do/jogo.3ds [--refazer] [--sem-janela]
+  python tools/jogar.py --prepare --game=caminho/do/jogo.3ds    # só prepara: linhas "progress <0-1> <texto>"
+  python tools/jogar.py --game=caminho/do/jogo.3ds              # abre direto no jogo já preparado
 
 Na primeira vez: lê o código e os módulos do dump, recompila o código ARM para C e compila tudo
 (de 10 a 40 minutos, conforme o PC). Depois disso abre direto. O RomFS é lido do próprio dump.
-Arquivos gerados, saves e log ficam em jogos/<id do programa>/.
+Arquivos gerados, saves e log ficam em jogos/<id do programa>/. Com RECOMPLAUNCHER_DATA, essa pasta, o
+opcoes.txt, mods, texturas e capturas ficam nela em vez da pasta do projeto.
 """
-import concurrent.futures, glob, os, shutil, subprocess, sys, time, uuid
+import concurrent.futures, glob, hashlib, json, os, shutil, subprocess, sys, time, uuid
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOLS = os.path.join(RAIZ, 'tools')
 RUNTIME = os.path.join(RAIZ, 'runtime')
+DADOS = os.environ.get('RECOMPLAUNCHER_DATA') or RAIZ   # tudo o que o jogo grava (RecompLauncher: a pasta de dados dele)
+RECOMPLAUNCHER = os.environ.get('RECOMPLAUNCHER') == '1'
+PREPARAR = '--prepare' in sys.argv             # só prepara o jogo, sem janela, com linhas "progress"
 WIN = os.name == 'nt'
 sys.path.insert(0, TOOLS)
 import ctr  # noqa: E402
@@ -64,7 +70,7 @@ def achar_clang():
     return c
 
 
-OPCOES = os.path.join(RAIZ, 'opcoes.txt')     # escolhas do lançador e do menu do jogo (chave=valor)
+OPCOES = os.path.join(DADOS, 'opcoes.txt')     # escolhas do lançador e do menu do jogo (chave=valor)
 
 
 def opcoes_ler():
@@ -163,7 +169,7 @@ def opcoes_env():
     return e
 
 
-TEXTURAS = os.path.join(RAIZ, 'texturas')       # pacotes de texturas do Citra/Azahar: texturas/<ID do jogo>/... (PNG tex1_*)
+TEXTURAS = os.path.join(DADOS, 'texturas')       # pacotes de texturas do Citra/Azahar: texturas/<ID do jogo>/... (PNG tex1_*)
 
 
 def texturas_pasta(program_id):
@@ -183,7 +189,7 @@ def texturas_pasta(program_id):
     return os.path.join(TEXTURAS, tid)
 
 
-MODS = os.path.join(RAIZ, 'mods')              # cada mod numa pasta: mods/<nome>/romfs/... (LayeredFS)
+MODS = os.path.join(DADOS, 'mods')              # cada mod numa pasta: mods/<nome>/romfs/... (LayeredFS)
 
 
 def mod_romfs(pasta, program_id):
@@ -336,6 +342,9 @@ def compilar(clang, d):
                 erros.append((nome, err))
             if LANC:
                 print(f'@@PROGRESSO {feitos} {total}', flush=True)
+            if PREPARAR:
+                progresso(0.3 + 0.65 * feitos / total, L(f'Compilando o jogo ({feitos} de {total})', f'Compiling the game ({feitos} of {total})',
+                                                         f'Compilando el juego ({feitos} de {total})', f'ゲームをコンパイル中（{feitos}/{total}）'))
             if feitos % 10 == 0 or feitos == total:
                 el = time.time() - inicio
                 print(L(f'   {feitos}/{total} arquivos compilados ({el / 60:.1f} min)',
@@ -377,9 +386,9 @@ GCDB_URL = 'https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/master
 
 def banco_controles():
     """banco de mapeamentos de controles da comunidade da SDL (licença zlib), em ferramentas/; baixado na primeira
-    vez. Sem internet o jogo abre igual (os controles comuns a SDL já conhece; os outros ganham mapeamento automático)."""
+    vez (pelo RecompLauncher, só o que veio no pacote). Sem internet o jogo abre igual (os controles comuns a SDL já conhece; os outros ganham mapeamento automático)."""
     dest = os.path.join(RAIZ, 'ferramentas', 'gamecontrollerdb.txt')
-    if not os.path.exists(dest) or time.time() - os.path.getmtime(dest) > 90 * 86400:   # atualiza a cada ~3 meses
+    if not RECOMPLAUNCHER and (not os.path.exists(dest) or time.time() - os.path.getmtime(dest) > 90 * 86400):   # atualiza a cada ~3 meses
         try:
             import urllib.request
             with urllib.request.urlopen(GCDB_URL, timeout=15) as r:
@@ -421,22 +430,164 @@ def recompilador_mudou(exe):
                for f in (os.path.join(TOOLS, 'recomp.py'), os.path.join(TOOLS, 'recomp_game.py')))
 
 
+def progresso(f, msg):
+    print(f'progress {f:.3f} {msg}', flush=True)
+
+
+def trava(d):
+    """trava da pasta do jogo, segura pelo sistema: se este processo for morto, ela some junto"""
+    f = open(os.path.join(d, 'em_uso.trava'), 'a+b')
+    try:
+        if WIN:
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        print(L('Este jogo já está aberto ou sendo preparado. Feche-o e tente de novo.',
+                'This game is already open or being set up. Close it and try again.',
+                'Este juego ya está abierto o preparándose. Ciérralo e inténtalo de nuevo.',
+                'このゲームはすでに起動中か準備中です。終了してからもう一度お試しください。'), flush=True)
+        sys.exit(82)
+    # com a trava na mão, estas pastas são sobras de uma sessão interrompida
+    for p in glob.glob(os.path.join(glob.escape(d), 'randomizer-*')) + glob.glob(os.path.join(glob.escape(d), 'smoke-save-*')):
+        shutil.rmtree(p, ignore_errors=True)
+    return f
+
+
+def impressao(arquivos):
+    """resumo do conteúdo dos arquivos (a data não serve: uma atualização pode trazer arquivos com data antiga)"""
+    h = hashlib.sha256()
+    for f in arquivos:
+        if os.path.exists(f):
+            with open(f, 'rb') as a:
+                dados = a.read()
+            h.update(f'{os.path.basename(f)} {len(dados)}\n'.encode() + dados)
+    return h.hexdigest()
+
+
+def rom_impressao(n):
+    """o cabeçalho NCCH tem os resumos do ExeFS e do RomFS; a posição muda entre .3ds e .cxi"""
+    return hashlib.sha256(f'{n.base} '.encode() + n.read(0, 0x200)).hexdigest()
+
+
+def versao_atual(n, d):
+    tools = [os.path.join(TOOLS, f + '.py') for f in ('ctr', 'cro', 'link', 'funcs', 'recomp', 'recomp_game', 'pack')]
+    rt = sorted(os.path.join(b, a) for b, _, arqs in os.walk(RUNTIME) for a in arqs if a.endswith(('.c', '.h', '.cpp')))
+    return {'rom': rom_impressao(n),
+            'recompilador': impressao(tools + [os.path.join(TOOLS, 'extra_funcs_conhecidas.txt'), os.path.join(d, 'extra_funcs.txt')]),
+            'cabecalho': impressao([os.path.join(RUNTIME, 'rt.h')]),          # incluído em todo o código do jogo
+            'runtime': impressao(rt + [os.path.abspath(__file__), os.path.join(RAIZ, 'lancador', 'icone.ico'),
+                                       os.path.join(RAIZ, 'instalar.ps1')])}   # (as versões do compilador e da SDL2)
+
+
+def versao_pronta(d, exe):
+    """o que está compilado na pasta do jogo, ou {} se a preparação não terminou"""
+    try:
+        with open(os.path.join(d, 'preparado.json'), encoding='utf-8') as f:
+            v = json.load(f)
+        return v if isinstance(v, dict) and os.path.exists(exe) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def preparar(jogo, n, d, exe):
+    """--prepare: deixa o jogo pronto para abrir, sem janela, refazendo só o que mudou desde a última vez"""
+    os.makedirs(d, exist_ok=True)
+    segura = trava(d)  # noqa: F841 (solta quando o processo termina)
+    geral = os.path.join(DADOS, 'jogos', 'preparado.txt')      # existe quando algum dos jogos já foi preparado
+    quer, tem = versao_atual(n, d), versao_pronta(d, exe)
+    if tem == quer:
+        with open(geral, 'a'):
+            pass
+        progresso(1, 'Already built')
+        return
+    marca = os.path.join(d, 'preparado.json')
+    if os.path.exists(marca):
+        os.remove(marca)                                       # só volta no fim: uma preparação cortada nunca parece pronta
+    src, antigo, obj = (os.path.join(d, p) for p in ('src', 'src_antigo', 'obj'))
+    if not tem:                                                # nada confiável de antes
+        for p in (src, antigo, obj, os.path.join(d, 'rt')):
+            shutil.rmtree(p, ignore_errors=True)
+    if tem.get('runtime') != quer['runtime']:
+        shutil.rmtree(os.path.join(d, 'rt'), ignore_errors=True)
+    if tem.get('cabecalho') != quer['cabecalho']:
+        shutil.rmtree(obj, ignore_errors=True)
+    if tem.get('rom') != quer['rom']:
+        progresso(0.01, L('Lendo o jogo', 'Reading the game', 'Leyendo el juego', 'ゲームを読み込み中'))
+        shutil.rmtree(os.path.join(d, 'romfs'), ignore_errors=True)
+        ctr.prep(jogo, d)
+    if any(tem.get(k) != quer[k] for k in ('rom', 'recompilador')):
+        progresso(0.05, L('Recompilando o código do jogo (alguns minutos)', 'Recompiling the game code (a few minutes)',
+                          'Recompilando el código del juego (unos minutos)', 'ゲームのコードを再コンパイル中（数分かかります）'))
+        if os.path.isdir(src):
+            os.rename(src, antigo)
+        r = subprocess.run([sys.executable, os.path.join(TOOLS, 'recomp_game.py'),
+                            os.path.join(d, 'code.bin'), os.path.join(d, 'romfs'), d])
+        if r.returncode != 0:
+            sys.exit(L('a recompilação falhou', 'recompilation failed', 'la recompilación falló', '再コンパイルに失敗しました'))
+        subprocess.run([sys.executable, os.path.join(TOOLS, 'pack.py'), os.path.join(d, 'image'),
+                        os.path.join(d, 'image.pack')], check=True, stdout=subprocess.DEVNULL)
+        # .c igual ao de antes fica com a data de antes (o .o dele continua valendo); .o sem .c sai do link
+        for f in glob.glob(os.path.join(glob.escape(src), '*.c')):
+            a = os.path.join(antigo, os.path.basename(f))
+            if os.path.exists(a) and impressao([a]) == impressao([f]):
+                shutil.copystat(a, f)
+        for o in glob.glob(os.path.join(glob.escape(obj), '*.o')):
+            if not os.path.exists(os.path.join(src, os.path.basename(o)[:-2] + '.c')):
+                os.remove(o)
+        shutil.rmtree(antigo, ignore_errors=True)
+    compilar(achar_clang(), d)
+    with open(marca + '.novo', 'w', encoding='utf-8') as f:
+        json.dump(quer, f, indent=1)
+    os.replace(marca + '.novo', marca)
+    with open(geral, 'a'):
+        pass
+    progresso(1, L('Pronto', 'Ready', 'Listo', '完了'))
+
+
+def log_do_jogo(d):
+    """jogo.log na pasta do jogo; pelo RecompLauncher, logs/<id>.log na pasta de dados (vai com o relatório dele)"""
+    if not RECOMPLAUNCHER:
+        return os.path.join(d, 'jogo.log')
+    os.makedirs(os.path.join(DADOS, 'logs'), exist_ok=True)
+    return os.path.join(DADOS, 'logs', os.path.basename(d) + '.log')
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
+    direto = '--game' in sys.argv              # abre direto no jogo já preparado, sem recompilar nada
+    for a in sys.argv[1:]:
+        if a.startswith('--game='):
+            direto, args = True, [a[len('--game='):]]
     if not args:
         sys.exit(__doc__)
     jogo = os.path.abspath(args[0])
     refazer = '--refazer' in sys.argv
+    n = None
     try:
         n = ctr.open_image(jogo)
         ctr.check(n)
     except ctr.CtrError as e:
+        if PREPARAR and n and n.program_id in ctr.VERSIONS:      # (ids do recomplauncher.json)
+            print(f'wrong-input {"omegaruby" if ctr.VERSIONS[n.program_id] == "R" else "alphasapphire"} {e}', flush=True)
         sys.exit(L(f'erro: {e}', f'error: {e}', f'error: {e}', f'エラー：{e}'))
     except OSError as e:
         sys.exit(L(f'não consegui abrir {jogo}: {e}', f'could not open {jogo}: {e}', f'no pude abrir {jogo}: {e}', f'{jogo} を開けませんでした：{e}'))
-    d = os.path.join(RAIZ, 'jogos', f'{n.program_id:016x}')
+    d = os.path.join(DADOS, 'jogos', f'{n.program_id:016x}')
     exe = os.path.join(d, 'jogo.exe' if WIN else 'jogo')
-    if refazer or not os.path.exists(exe):
+    if PREPARAR:
+        return preparar(jogo, n, d, exe)
+    if direto:
+        if versao_pronta(d, exe).get('rom') != rom_impressao(n):
+            print(L('Este jogo ainda não foi preparado com esta cópia.', 'This game is not set up with this copy yet.',
+                    'Este juego aún no está preparado con esta copia.', 'このコピーではまだ準備されていません。'), flush=True)
+            sys.exit(81)
+        segura = trava(d)  # noqa: F841 (solta quando o processo termina)
+    elif refazer or not os.path.exists(exe):
         passo(L(f'primeira execução: preparando {n.program_id:016x} em {d}',
                 f'first run: preparing {n.program_id:016x} in {d}',
                 f'primera ejecución: preparando {n.program_id:016x} en {d}',
@@ -500,6 +651,8 @@ def main():
         backup_save(d)                                  # cópia do save antes de jogar (backups/, as 5 últimas)
     while True:
         env = dict(base)
+        if direto:
+            env['RESUME_GAME_WINDOW'] = '1'         # começa no jogo; Esc abre o menu
         env.update(opcoes_env())                    # escolhas do menu (opcoes.txt): valem a cada abertura
         env.pop('ROMFS_META', None)
         if n.program_id not in (0x000400000011C400, 0x000400000011C500):
@@ -513,19 +666,19 @@ def main():
         env.setdefault('PICA_PERFIL', '1')      # linha de desempenho a cada 300 quadros no jogo.log
         env['JOGO_VERSAO'] = ctr.VERSIONS[n.program_id]   # título e cores
         env['CONTROLES_DB'] = banco_controles()  # mapeamentos de controles (SDL_GameControllerDB)
-        env['CONTROLES_EXTRA'] = os.path.join(RAIZ, 'controles.txt')   # ajustes do jogador (opcional, formato da SDL)
+        env['CONTROLES_EXTRA'] = os.path.join(DADOS, 'controles.txt')   # ajustes do jogador (opcional, formato da SDL)
         env['OPCOES'] = OPCOES                   # o menu do jogo grava as escolhas aqui
-        env['CARTUCHOS'] = os.path.join(RAIZ, 'cartuchos')   # cartucho 3D do menu (malha e etiquetas)
-        env['FUNDOS'] = os.path.join(RAIZ, 'fundos')         # arte de fundo do menu (fundo_x/fundo_y; opcional, do usuário)
+        env['CARTUCHOS'] = os.path.join(DADOS, 'cartuchos')   # cartucho 3D do menu (malha e etiquetas)
+        env['FUNDOS'] = os.path.join(DADOS, 'fundos')         # arte de fundo do menu (fundo_x/fundo_y; opcional, do usuário)
         env['TEXTURAS_DIR'] = texturas_pasta(n.program_id)   # texturas personalizadas (opcional; nenhuma vem com o projeto)
-        env['CAPTURAS'] = os.path.join(RAIZ, 'capturas')     # F12: capturas de tela
+        env['CAPTURAS'] = os.path.join(DADOS, 'capturas')     # F12: capturas de tela
         env.setdefault('MENU', '0' if '--sem-menu' in sys.argv else '1')
         if '--sem-janela' in sys.argv:
             env['SEM_JANELA'] = '1'
-        passo(L('abrindo o jogo (log em ', 'opening the game (log in ', 'abriendo el juego (registro en ', 'ゲームを起動中（ログ：') + os.path.join(d, 'jogo.log') + ')')
+        passo(L('abrindo o jogo (log em ', 'opening the game (log in ', 'abriendo el juego (registro en ', 'ゲームを起動中（ログ：') + log_do_jogo(d) + ')')
         if LANC:
             print('@@JOGO_ABERTO', flush=True)
-        log_path = os.path.join(d, 'jogo.log')
+        log_path = log_do_jogo(d)
         if smoke:
             env['MENU'] = '0'
             env['SAVE_DIR'] = 'smoke-save-' + uuid.uuid4().hex
@@ -577,10 +730,10 @@ def main():
                 print('@@RELATORIO ' + rel, flush=True)
         except Exception as e:                  # (o relatório nunca pode atrapalhar a mensagem de erro)
             print(f'   ({e})', flush=True)
-        print(L(f'o jogo terminou com código {r.returncode}; veja {os.path.join(d, "jogo.log")}',
-                f'the game exited with code {r.returncode}; see {os.path.join(d, "jogo.log")}',
-                f'el juego terminó con código {r.returncode}; mira {os.path.join(d, "jogo.log")}',
-                f'ゲームがコード {r.returncode} で終了しました。{os.path.join(d, "jogo.log")} を確認してください'), flush=True)
+        print(L(f'o jogo terminou com código {r.returncode}; veja {log_path}',
+                f'the game exited with code {r.returncode}; see {log_path}',
+                f'el juego terminó con código {r.returncode}; mira {log_path}',
+                f'ゲームがコード {r.returncode} で終了しました。{log_path} を確認してください'), flush=True)
         sys.exit(3)
 
 
@@ -643,7 +796,7 @@ CODIGOS = {
 def relatorio_erro(d, codigo, n, jogo):
     """Monta erros/relatorio_<data>.txt com o que o log diz do erro (para mandar a quem for consertar)."""
     try:
-        with open(os.path.join(d, 'jogo.log'), encoding='utf-8', errors='replace') as f:
+        with open(log_do_jogo(d), encoding='utf-8', errors='replace') as f:
             linhas = f.read().splitlines()
     except OSError:
         linhas = []
