@@ -11,6 +11,12 @@
  *     jogar.py. Nada do jogo é embutido aqui; o cartucho 3D vem da pasta cartuchos/ do projeto.
  *   - Teclas: setas e Enter; Esc cancela a preparação (ou fecha). Mouse: clique nos itens.
  *
+ *   - Com argumentos que começam com --, não abre janela nenhuma: passa tudo ao tools/jogar.py, com a saída dele
+ *     na saída deste programa, e termina com o mesmo código:
+ *         "Project Oracion Seis Recompiled.exe" --prepare --game=jogo.3ds    (só prepara o jogo)
+ *         "Project Oracion Seis Recompiled.exe" --game=jogo.3ds              (abre direto no jogo)
+ *   - RECOMPLAUNCHER_DATA: pasta para tudo o que é gravado (opcoes.txt, jogos, mods...) em vez da do projeto.
+ *
  * Compilar (llvm-mingw): ver compilar.sh / compilar.bat.
  */
 #define _CRT_RAND_S
@@ -50,7 +56,8 @@ enum { B_ESCOLHER, B_JOGAR, B_TROCAR, B_TENTAR, B_DETALHES, B_REFAZER, B_IDIOMA,
 static HINSTANCE g_inst;
 static HWND g_wnd;
 static wchar_t g_root[MAX_PATH], g_opc[MAX_PATH];
-static char g_root8[MAX_PATH * 3];
+static wchar_t g_dados[MAX_PATH];                    /* onde tudo é gravado: g_root ou RECOMPLAUNCHER_DATA */
+static char g_dados8[MAX_PATH * 3];
 static wchar_t g_rom[MAX_PATH * 2];
 static int g_state = ST_INICIO, g_sel, g_err_tools;
 static char g_versao;                                /* 'R', 'S' ou 0 */
@@ -105,11 +112,11 @@ static void opc_set(const char *k, const char *v) { option_set(g_opc, k, v); }
 #include "../runtime/mode_settings.h"
 static void opc_migrar(void) {
     if (file_exists(g_opc)) return;
-    wchar_t ini[MAX_PATH]; path_join(ini, MAX_PATH, g_root, L"lancador.ini");
+    wchar_t ini[MAX_PATH]; path_join(ini, MAX_PATH, g_dados, L"lancador.ini");
     wchar_t w[MAX_PATH * 2]; char u[MAX_PATH * 6];
     GetPrivateProfileStringW(L"lancador", L"rom", L"", w, MAX_PATH * 2, ini);
     if (!w[0]) {
-        wchar_t p[MAX_PATH]; path_join(p, MAX_PATH, g_root, L"jogo.txt");
+        wchar_t p[MAX_PATH]; path_join(p, MAX_PATH, g_dados, L"jogo.txt");
         FILE *f = _wfopen(p, L"rb");
         if (f) { char b[2048]; size_t k = fread(b, 1, sizeof b - 1, f); fclose(f); b[k] = 0; char *s = b;
                  if ((unsigned char)s[0] == 0xEF) s += 3; s[strcspn(s, "\r\n")] = 0;
@@ -150,8 +157,8 @@ static void set_rom(const wchar_t *rom) {
     if (g_versao && g_cart_v != g_versao) {
         if (g_cart_ok) { free(g_cart.v); free(g_cart.tex.px); }
         char a[MAX_PATH * 3 + 64], b[MAX_PATH * 3 + 64];
-        snprintf(a, sizeof a, "%s\\cartuchos\\cartucho.malha", g_root8);
-        snprintf(b, sizeof b, "%s\\cartuchos\\cartucho_%c.bmp", g_root8, g_versao == 'R' ? 'r' : 's');
+        snprintf(a, sizeof a, "%s\\cartuchos\\cartucho.malha", g_dados8);
+        snprintf(b, sizeof b, "%s\\cartuchos\\cartucho_%c.bmp", g_dados8, g_versao == 'R' ? 'r' : 's');
         g_cart_ok = mu_cart_load(&g_cart, a, b); g_cart_v = g_versao;
     }
     char u[MAX_PATH * 6]; to8(g_rom, u, sizeof u); opc_set("rom", u);
@@ -195,15 +202,55 @@ static int run_capture(wchar_t *cmd, DWORD *exit_code) {
     CloseHandle(pi.hProcess);
     return 1;
 }
-static DWORD WINAPI worker(LPVOID arg) {
-    int refazer = (int)(INT_PTR)arg;
-    DWORD code = 0;
+static void ambiente(void) {
     SetEnvironmentVariableW(L"IDIOMA", k_lang_codw[g_lang]);    /* mensagens do jogar.py e o idioma do jogo (menu, avisos) */
-    SetEnvironmentVariableW(L"LANCADOR", L"1");                  /* jogar.py manda marcas de progresso */
     SetEnvironmentVariableW(L"FPS", L"30");
     SetEnvironmentVariableW(L"PYTHONUTF8", L"1");
     SetEnvironmentVariableW(L"PYTHONIOENCODING", L"utf-8");
     SetEnvironmentVariableW(L"PYTHONUNBUFFERED", L"1");
+}
+static int recomplauncher(void) { wchar_t v[4]; return GetEnvironmentVariableW(L"RECOMPLAUNCHER", v, 4) == 1 && v[0] == L'1'; }
+static HANDLE saida_padrao(DWORD qual) {              /* a saída que este programa recebeu, ou NUL */
+    HANDLE h = GetStdHandle(qual);
+    if (h && h != INVALID_HANDLE_VALUE && SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) return h;
+    SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
+    return CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
+}
+/* sem janela: jogar.py com os argumentos recebidos (--prepare, --game=...), no console escondido */
+static int sem_janela(const wchar_t *args) {
+    STARTUPINFOW si; memset(&si, 0, sizeof si); si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               &(SECURITY_ATTRIBUTES){ sizeof(SECURITY_ATTRIBUTES), NULL, TRUE }, OPEN_EXISTING, 0, NULL);
+    si.hStdOutput = saida_padrao(STD_OUTPUT_HANDLE); si.hStdError = saida_padrao(STD_ERROR_HANDLE);
+    if (!tools_ok()) {
+        static const char m[] = "The tools folder (ferramentas) is incomplete. Install this version again.\n";
+        DWORD k; WriteFile(si.hStdOutput, m, sizeof m - 1, &k, NULL);
+        return 1;
+    }
+    ambiente();
+    size_t n = wcslen(args) + 2 * MAX_PATH + 64;
+    wchar_t *cmd = malloc(n * sizeof *cmd); if (!cmd) return 1;
+    _snwprintf(cmd, n, L"\"%ls\\ferramentas\\python\\python.exe\" -u \"%ls\\tools\\jogar.py\" %ls", g_root, g_root, args);
+    PROCESS_INFORMATION pi; DWORD code = 1;
+    if (!CreateProcessW(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, NULL, g_root, &si, &pi)) { free(cmd); return 1; }
+    if (g_job) AssignProcessToJobObject(g_job, pi.hProcess);
+    ResumeThread(pi.hThread); CloseHandle(pi.hThread);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess); free(cmd);
+    return (int)code;
+}
+static DWORD WINAPI worker(LPVOID arg) {
+    int refazer = (int)(INT_PTR)arg;
+    DWORD code = 0;
+    ambiente();
+    SetEnvironmentVariableW(L"LANCADOR", L"1");                  /* jogar.py manda marcas de progresso */
+    if (!tools_ok() && recomplauncher()) {                       /* quem instala e conserta os arquivos é o RecompLauncher */
+        const char *m = "ferramentas: missing files. Install this version again in RecompLauncher.";
+        post_line(m, (int)strlen(m));
+        PostMessageW(g_wnd, WM_APP_DONE, 1000, 0); return 0;
+    }
     if (!tools_ok()) {
         const char *m = TR("== Baixando as ferramentas (só na primeira vez: Python portátil, compilador e SDL2)",
                            "== Downloading the tools (first time only: portable Python, compiler and SDL2)",
@@ -261,7 +308,7 @@ static void detalhes(void) {
         wchar_t r[1024]; to16(g_relatorio, r, 1024);
         if (GetFileAttributesW(r) != INVALID_FILE_ATTRIBUTES) { ShellExecuteW(g_wnd, L"open", L"notepad.exe", r, NULL, SW_SHOWNORMAL); return; }
     }
-    wchar_t p[MAX_PATH]; path_join(p, MAX_PATH, g_root, L"lancador.log");
+    wchar_t p[MAX_PATH]; path_join(p, MAX_PATH, g_dados, L"lancador.log");
     FILE *f = _wfopen(p, L"wb"); if (f) { static const unsigned char bom[3] = { 0xEF, 0xBB, 0xBF }; fwrite(bom, 1, 3, f); if (g_log) fwrite(g_log, 1, g_log_n, f); fclose(f); }
     ShellExecuteW(g_wnd, L"open", L"notepad.exe", p, NULL, SW_SHOWNORMAL);
 }
@@ -285,7 +332,7 @@ static void ativar(int id) {
     switch (id) {
     case B_ESCOLHER: escolher(); break;
     case B_JOGAR: {                                    /* som de "jogar" (cartuchos/jogar.wav, se existir) */
-        wchar_t w[MAX_PATH]; path_join(w, MAX_PATH, g_root, L"cartuchos\\jogar.wav");
+        wchar_t w[MAX_PATH]; path_join(w, MAX_PATH, g_dados, L"cartuchos\\jogar.wav");
         if (file_exists(w)) PlaySoundW(w, NULL, SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
         start(0); break; }
     case B_TENTAR: start(0); break;
@@ -556,13 +603,15 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
-    (void)prev; (void)cmdline; (void)show;
+    (void)prev; (void)show;
     g_inst = inst;
     SetProcessDPIAware();
     GetModuleFileNameW(NULL, g_root, MAX_PATH);
     { wchar_t *b = wcsrchr(g_root, L'\\'); if (b) *b = 0; }
-    to8(g_root, g_root8, sizeof g_root8);
-    path_join(g_opc, MAX_PATH, g_root, L"opcoes.txt");
+    { DWORD k = GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", g_dados, MAX_PATH);
+      if (!k || k >= MAX_PATH) wcscpy(g_dados, g_root); }
+    to8(g_dados, g_dados8, sizeof g_dados8);
+    path_join(g_opc, MAX_PATH, g_dados, L"opcoes.txt");
     opc_migrar();
     char v[MAX_PATH * 6];
     g_idioma_ok = 0; g_lang = 0;
@@ -571,14 +620,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
         LANGID l = PRIMARYLANGID(GetUserDefaultUILanguage());
         g_lang = l == LANG_PORTUGUESE ? 0 : l == LANG_SPANISH ? 2 : l == LANG_JAPANESE ? 3 : 1;
     }
-    mu_font_init();
-
     g_job = CreateJobObjectW(NULL, NULL);               /* se o lançador fechar, a preparação e o jogo fecham junto */
     if (g_job) {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION li; memset(&li, 0, sizeof li);
         li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         SetInformationJobObject(g_job, JobObjectExtendedLimitInformation, &li, sizeof li);
     }
+    int argc; wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv && argc > 1 && !wcsncmp(argv[1], L"--", 2)) return sem_janela(cmdline);
+    mu_font_init();
     /* tela cheia no monitor onde está o mouse */
     POINT pt; GetCursorPos(&pt);
     MONITORINFO mi = { sizeof mi }; GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY), &mi);
@@ -594,7 +644,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
 
     wchar_t rom[MAX_PATH * 2] = L"";
     if (opc_get("rom", v, sizeof v)) to16(v, rom, MAX_PATH * 2);
-    int argc; wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv && argc > 1) { wcsncpy(rom, argv[1], MAX_PATH * 2); rom[MAX_PATH * 2 - 1] = 0; }   /* .3ds arrastado para cima do .exe */
     if (argv) LocalFree(argv);
     g_tema = mu_tema(0);
