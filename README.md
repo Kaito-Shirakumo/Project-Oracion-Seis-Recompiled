@@ -1,5 +1,7 @@
 # Project Oracion Seis Recompiled
 
+<a href="https://recomplauncher.com/game/project-oracion-seis-recompiled"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 A feature-complete native Windows x64 port of **Pokémon Omega Ruby and Alpha Sapphire**, created in my free time out of boredom.
 
 > **Credits & Disclaimer:** I did not build the underlying recompilation engine myself — this project is completely based on the [**XY Project**](https://github.com/pedroedilbertocruz-maker) runtime and ARM-to-C recompiler created by **Kimiroto**. All credit for the core 3DS static recompilation goes to the original *XY Project* author and contributors.
