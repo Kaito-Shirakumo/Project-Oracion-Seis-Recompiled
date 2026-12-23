@@ -498,11 +498,8 @@ def preparar(jogo, n, d, exe):
     """--prepare: deixa o jogo pronto para abrir, sem janela, refazendo só o que mudou desde a última vez"""
     os.makedirs(d, exist_ok=True)
     segura = trava(d)  # noqa: F841 (solta quando o processo termina)
-    geral = os.path.join(DADOS, 'jogos', 'preparado.txt')      # existe quando algum dos jogos já foi preparado
     quer, tem = versao_atual(n, d), versao_pronta(d, exe)
     if tem == quer:
-        with open(geral, 'a'):
-            pass
         progresso(1, 'Already built')
         return
     marca = os.path.join(d, 'preparado.json')
@@ -544,8 +541,6 @@ def preparar(jogo, n, d, exe):
     with open(marca + '.novo', 'w', encoding='utf-8') as f:
         json.dump(quer, f, indent=1)
     os.replace(marca + '.novo', marca)
-    with open(geral, 'a'):
-        pass
     progresso(1, L('Pronto', 'Ready', 'Listo', '完了'))
 
 
