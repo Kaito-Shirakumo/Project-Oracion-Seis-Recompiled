@@ -1,0 +1,233 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Project Oración Seis Recompiled",
+  "repo": "Kaito-Shirakumo/Project-Oracion-Seis-Recompiled",
+  "games": [
+    {
+      "id": "omegaruby",
+      "name": "Pokémon Omega Ruby",
+      "console": "3ds",
+      "inputs": ["omegaruby"],
+      "args": ["--game={input:omegaruby}"],
+      "saves": [
+        "{data}/jogos/000400000011c400/save",
+        "{data}/jogos/000400000011c600/save"
+      ]
+    },
+    {
+      "id": "alphasapphire",
+      "name": "Pokémon Alpha Sapphire",
+      "console": "3ds",
+      "inputs": ["alphasapphire"],
+      "args": ["--game={input:alphasapphire}"],
+      "saves": [
+        "{data}/jogos/000400000011c500/save",
+        "{data}/jogos/000400000011c700/save"
+      ]
+    }
+  ],
+  "inputs": [
+    {
+      "id": "omegaruby",
+      "label": "Your Pokémon Omega Ruby copy, decrypted (.3ds, .cci or .cxi)",
+      "help": "Version 1.0 without updates works best. Keep the file where it is after setup: the game reads it while you play.",
+      "role": "game",
+      "formats": [{ "type": "file", "extensions": ["3ds", "cci", "cxi"] }],
+      "check": { "ids": ["000400000011C400", "000400000011C600"] }
+    },
+    {
+      "id": "alphasapphire",
+      "label": "Your Pokémon Alpha Sapphire copy, decrypted (.3ds, .cci or .cxi)",
+      "help": "Version 1.0 without updates works best. Keep the file where it is after setup: the game reads it while you play.",
+      "role": "game",
+      "formats": [{ "type": "file", "extensions": ["3ds", "cci", "cxi"] }],
+      "check": { "ids": ["000400000011C500", "000400000011C700"] }
+    }
+  ],
+  "prepare": {
+    "program": ["Project Oracion Seis Recompiled.exe"],
+    "args": ["--prepare", "--game={input:omegaruby}", "--game={input:alphasapphire}"],
+    "label": "Builds the game from your copy. The first time takes 10 to 40 minutes.",
+    "done": ["{data}/jogos/preparado.txt"]
+  },
+  "start": {
+    "program": ["Project Oracion Seis Recompiled.exe"]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [{ "path": "{data}/opcoes.txt" }],
+      "ensure": {
+        "render": "opengl",
+        "resolucao": "2",
+        "filtro": "0",
+        "botoes": "posicao"
+      }
+    }
+  ],
+  "settings": [
+    {
+      "id": "randomizer",
+      "label": "Randomizer",
+      "group": "Challenge",
+      "help": "Wild, starter, gift and trainer Pokémon are drawn from all 721. Make a new seed in the game's own menu (Esc).",
+      "choices": [
+        { "label": "Off", "set": { "randomizer": "0" } },
+        { "label": "On", "set": { "randomizer": "1" } }
+      ],
+      "defaults": { "randomizer": "0" }
+    },
+    {
+      "id": "nuzlocke",
+      "label": "Hardcore Nuzlocke",
+      "group": "Challenge",
+      "help": "Fainted Pokémon can't be used again, and one catch per area. When your last Pokémon faints, the run ends and the game deletes your save.",
+      "choices": [
+        { "label": "Off", "set": { "nuzlocke": "0" } },
+        { "label": "On", "set": { "nuzlocke": "1" } }
+      ],
+      "defaults": { "nuzlocke": "0" }
+    },
+    {
+      "id": "level_cap",
+      "label": "Level Cap",
+      "group": "Challenge",
+      "help": "Pokémon stop gaining levels at a limit that rises with the story.",
+      "choices": [
+        { "label": "Off", "set": { "level_cap": "0" } },
+        { "label": "On", "set": { "level_cap": "1" } }
+      ],
+      "defaults": { "level_cap": "0" }
+    },
+    {
+      "id": "display_mode",
+      "label": "Display Mode",
+      "group": "Screen",
+      "choices": [
+        { "label": "Windowed", "set": { "modo_tela": "janela" } },
+        { "label": "Borderless window", "set": { "modo_tela": "sem_bordas" } },
+        { "label": "Fullscreen", "set": { "modo_tela": "tela_cheia" } }
+      ],
+      "defaults": { "modo_tela": "sem_bordas" }
+    },
+    {
+      "id": "resolution",
+      "label": "Internal Resolution",
+      "group": "Screen",
+      "help": "What the top screen is drawn at. 1x is the console's own.",
+      "choices": [
+        { "label": "1x (400×240)", "set": { "resolucao": "1" } },
+        { "label": "2x (800×480)", "set": { "resolucao": "2" } },
+        { "label": "3x (1200×720)", "set": { "resolucao": "3" } },
+        { "label": "4x (1600×960)", "set": { "resolucao": "4" } },
+        { "label": "2K (2400×1440)", "set": { "resolucao": "6" } },
+        { "label": "4K (3600×2160)", "set": { "resolucao": "9" } }
+      ],
+      "defaults": { "resolucao": "2" }
+    },
+    {
+      "id": "renderer",
+      "label": "Renderer",
+      "group": "Screen",
+      "choices": [
+        { "label": "OpenGL", "set": { "render": "opengl" } },
+        { "label": "Vulkan", "set": { "render": "vulkan" } }
+      ],
+      "defaults": { "render": "opengl" }
+    },
+    {
+      "id": "texture_filter",
+      "label": "Texture Filter",
+      "group": "Screen",
+      "choices": [
+        { "label": "Original", "set": { "filtro": "0" } },
+        { "label": "Smooth", "set": { "filtro": "1" } },
+        { "label": "Anisotropic 16x", "set": { "filtro": "2" } },
+        { "label": "Bicubic", "set": { "filtro": "3" } }
+      ],
+      "defaults": { "filtro": "0" }
+    },
+    {
+      "id": "custom_textures",
+      "label": "Custom Textures",
+      "group": "Screen",
+      "help": "Uses the texture pack you put in the textures folder.",
+      "choices": [
+        { "label": "On", "set": { "texturas": "1" } },
+        { "label": "Off", "set": { "texturas": "0" } }
+      ],
+      "defaults": { "texturas": "1" }
+    },
+    {
+      "id": "show_fps",
+      "label": "Show FPS",
+      "group": "Screen",
+      "help": "Also shows the seed, Nuzlocke status and level cap.",
+      "choices": [
+        { "label": "Off", "set": { "mostrar_fps": "0" } },
+        { "label": "On", "set": { "mostrar_fps": "1" } }
+      ],
+      "defaults": { "mostrar_fps": "0" }
+    },
+    {
+      "id": "volume",
+      "label": "Sound Volume",
+      "group": "Sound",
+      "slider": { "key": "volume", "min": 0, "max": 100, "step": 5, "format": "%.0f" },
+      "defaults": { "volume": "100" }
+    },
+    {
+      "id": "game_language",
+      "label": "Game Language",
+      "group": "Language",
+      "help": "Offered first when you start a new game. A game you already saved keeps its language.",
+      "choices": [
+        { "label": "Not set", "set": { "idioma_jogo": "" } },
+        { "label": "English", "set": { "idioma_jogo": "en" } },
+        { "label": "Spanish", "set": { "idioma_jogo": "es" } },
+        { "label": "French", "set": { "idioma_jogo": "fr" } },
+        { "label": "German", "set": { "idioma_jogo": "de" } },
+        { "label": "Italian", "set": { "idioma_jogo": "it" } },
+        { "label": "Japanese", "set": { "idioma_jogo": "ja" } },
+        { "label": "Korean", "set": { "idioma_jogo": "ko" } }
+      ],
+      "defaults": { "idioma_jogo": "" }
+    },
+    {
+      "id": "menu_language",
+      "label": "Menu Language",
+      "group": "Language",
+      "help": "The language of the menu that opens with Esc.",
+      "choices": [
+        { "label": "Same as Windows", "set": { "idioma": "" } },
+        { "label": "English", "set": { "idioma": "en" } },
+        { "label": "Portuguese", "set": { "idioma": "pt" } },
+        { "label": "Spanish", "set": { "idioma": "es" } },
+        { "label": "Japanese", "set": { "idioma": "ja" } }
+      ],
+      "defaults": { "idioma": "" }
+    }
+  ],
+  "folders": {
+    "logs": [{ "path": "{data}/logs" }],
+    "mods": [{ "path": "{data}/mods" }],
+    "textures": [{ "path": "{data}/texturas" }],
+    "screenshots": [{ "path": "{data}/capturas" }]
+  },
+  "actions": [
+    { "id": "mods", "label": "Open Mods Folder", "help": "Turn each mod on in the game's own menu (Esc).", "open": "mods" },
+    { "id": "textures", "label": "Open Textures Folder", "open": "textures" },
+    { "id": "screenshots", "label": "Open Screenshots Folder", "help": "F12 takes a screenshot while you play.", "open": "screenshots" }
+  ],
+  "looks": { "graphics_key": "render" },
+  "system": {
+    "windows": { "graphics": { "opengl": "3.3" } }
+  },
+  "exit_codes": {
+    "78": "To play with another copy, pick it on the game's page.",
+    "81": "The game isn't built from this copy yet. Set it up again on the game's page.",
+    "82": "The game is already open or being set up. Close it and try again."
+  }
+}
