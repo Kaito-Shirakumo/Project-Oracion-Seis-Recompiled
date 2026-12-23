@@ -26,6 +26,10 @@ On DualSense, L2 and R2 send 3DS L and R. Press R1 to toggle 2× speed. Press it
 
 Each edition stores its game binary, jogo.log, save and backups under jogos/<program-id>/. Build products contain code derived from the selected cartridge. Keep these local.
 
+### Setup without a window
+
+`"Project Oracion Seis Recompiled.exe" --prepare --game=<path>` builds the game from your copy without opening the launcher and prints `progress <0-1> <text>` lines. `--game=<path>` alone starts a game that is already built. Press Esc in the game to open its menu. When `RECOMPLAUNCHER_DATA` names a folder, everything the game writes goes there: `jogos/`, `opcoes.txt`, `mods/`, `texturas/`, `capturas/` and the logs.
+
 For a ten-second boot check, run this from PowerShell in this folder and inspect jogo.log for frame progression and runtime errors.
 
 ```powershell
