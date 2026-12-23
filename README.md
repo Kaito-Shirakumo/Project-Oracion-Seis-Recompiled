@@ -1,5 +1,7 @@
 # Project Oracion Seis Recompiled
 
+<a href="https://recomplauncher.com/game/project-oracion-seis-recompiled"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 A feature-complete native Windows x64 port of **Pokémon Omega Ruby and Alpha Sapphire**, created in my free time out of boredom.
 
 > **Credits & Disclaimer:** I did not build the underlying recompilation engine myself — this project is completely based on the [**XY Project**](https://github.com/pedroedilbertocruz-maker) runtime and ARM-to-C recompiler created by **Kimiroto**. All credit for the core 3DS static recompilation goes to the original *XY Project* author and contributors.
@@ -25,6 +27,10 @@ Open **Project Oracion Seis Recompiled.exe** and select a decrypted cartridge im
 On DualSense, L2 and R2 send 3DS L and R. Press R1 to toggle 2× speed. Press it again for normal speed. L1 is unbound.
 
 Each edition stores its game binary, jogo.log, save and backups under jogos/<program-id>/. Build products contain code derived from the selected cartridge. Keep these local.
+
+### Setup without a window
+
+`"Project Oracion Seis Recompiled.exe" --prepare --game=<path>` builds the game from your copy without opening the launcher and prints `progress <0-1> <text>` lines. `--game=<path>` alone starts a game that is already built. Press Esc in the game to open its menu. When `RECOMPLAUNCHER_DATA` names a folder, everything the game writes goes there: `jogos/`, `opcoes.txt`, `mods/`, `texturas/`, `capturas/` and the logs.
 
 For a ten-second boot check, run this from PowerShell in this folder and inspect jogo.log for frame progression and runtime errors.
 
