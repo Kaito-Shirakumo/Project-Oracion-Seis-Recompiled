@@ -641,7 +641,7 @@ def main():
         legacy_empty = (os.path.isfile(archive + '.formato') and
                         os.path.isdir(archive) and not os.listdir(archive))
         if interrupted or legacy_empty:
-            clear_wiped_save(save_root)
+            clear_wiped_save(save_root, interrupted)      # legacy_empty sozinho também é um jogo novo ainda sem save
     if not smoke:
         backup_save(d)                                  # cópia do save antes de jogar (backups/, as 5 últimas)
     while True:
@@ -732,7 +732,7 @@ def main():
         sys.exit(3)
 
 
-def clear_wiped_save(root):
+def clear_wiped_save(root, run_ended=True):
     # The directory itself is the FS formatted bit. Its format parameters
     # and the run records are siblings, outside the recursive removal.
     marker = os.path.join(root, 'wipe.pending')
@@ -746,6 +746,9 @@ def clear_wiped_save(root):
                     'starter-kit-????????.dat'):
         for path in glob.glob(os.path.join(glob.escape(root), pattern)):
             os.remove(path)
+    if RECOMPLAUNCHER and run_ended:                           # pasta vazia: o RecompLauncher traria de volta o save da nuvem
+        with open(os.path.join(root, 'run-ended.txt'), 'w', encoding='utf-8') as f:
+            f.write('This Nuzlocke run ended. This file keeps a cloud save from bringing it back.\n')
     os.remove(marker)
 
 
